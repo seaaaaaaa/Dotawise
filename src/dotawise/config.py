@@ -1,0 +1,49 @@
+"""Project-wide constants and paths. Facts measured in the feasibility check live here (SPEC §2)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[2]
+load_dotenv(ROOT / ".env", override=False)  # fills os.environ; nothing is printed
+
+DATA_DIR = Path(os.environ.get("DOTAWISE_DATA_DIR", ROOT / "data"))
+RAW_DIR = DATA_DIR / "raw"
+STRATZ_RAW = RAW_DIR / "stratz"
+OPENDOTA_RAW = RAW_DIR / "opendota"
+TABLES_DIR = DATA_DIR / "tables"
+MODELS_DIR = DATA_DIR / "models"
+STATE_DB = DATA_DIR / "crawl_state.sqlite"
+LOG_DIR = DATA_DIR / "logs"
+
+MY_ACCOUNT_ID = int(os.environ.get("DOTAWISE_ACCOUNT_ID", "1224782741"))
+
+# Patch 7.42 / 7.42a on STRATZ (SPEC §2).
+PATCH_IDS: tuple[int, ...] = (191, 192)
+
+# STRATZ token limits (SPEC §2) and the 90% ceiling we stay under (non-negotiable).
+STRATZ_LIMITS: dict[str, tuple[float, int]] = {
+    # name: (window seconds, limit)
+    "second": (1.0, 8),
+    "minute": (60.0, 150),
+    "hour": (3600.0, 1500),
+    "day": (86400.0, 15000),
+}
+LIMIT_FRACTION = 0.9
+
+# Match filters (see DEFINITIONS.md). All are pre-match facts except the quality filters.
+ALL_DRAFT_MODE = "ALL_PICK_RANKED"  # Dota game_mode 22 = All Draft (ranked or normal lobby)
+ALLOWED_LOBBIES = frozenset({"UNRANKED", "RANKED"})  # normal matchmaking, ranked matchmaking
+TRAIN_MEDALS = frozenset({1, 2, 3, 4})  # Herald..Archon, from the match's average `rank`
+CRUSADER_MEDAL = 3
+BAD_LEAVER = frozenset(
+    {"DISCONNECTED_TOO_LONG", "ABANDONED", "AFK", "NEVER_CONNECTED", "NEVER_CONNECTED_TOO_LONG"}
+)
+MIN_DURATION_S = 15 * 60
+
+DETAIL_BATCH = 10  # single-match lookups per GraphQL query (SPEC §2; 11 is the ceiling)
+LIST_BATCH = 5  # players per listing call (SPEC §2)
+LIST_TAKE = 100

@@ -1,0 +1,158 @@
+"""Key moments: the largest win-probability swings in one of my games (SPEC §6.2).
+
+Wording rule: these are "key moments", never "mistakes". A swing can come from any of the ten
+players; the description lists what happened nearby without assigning blame.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import polars as pl
+
+from .normalize import constants
+
+BIG_ITEM_COST = 2000
+WINDOW_BEFORE_S = 30  # events slightly before the minute window often drive the swing
+FIGHT_WINDOW_S = 20
+FIGHT_MIN_DEATHS = 3
+
+
+@dataclass
+class KeyMoment:
+    minute: int
+    p_before: float
+    p_after: float
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def delta(self) -> float:
+        return self.p_after - self.p_before
+
+    def headline(self) -> str:
+        arrow = "rose" if self.delta > 0 else "fell"
+        return (
+            f"{self.minute}:00 — win chance {arrow} from {self.p_before:.0%} to "
+            f"{self.p_after:.0%} ({self.delta * 100:+.0f} pts)"
+        )
+
+
+def my_team_curve(p_radiant: np.ndarray, my_is_radiant: bool) -> np.ndarray:
+    return p_radiant if my_is_radiant else 1.0 - p_radiant
+
+
+MIN_SWING = 0.05  # 5 points; smaller one-minute moves are noise, not moments (DEFINITIONS)
+
+
+def find_swings(
+    p: np.ndarray, k: int = 3, min_gap: int = 3, min_swing: float = MIN_SWING
+) -> list[int]:
+    """Minutes t (>= 1) with the largest |p[t] - p[t-1]|, at least `min_gap` minutes apart.
+
+    Only moves of at least `min_swing` count, so a quiet game can have fewer than k moments.
+    """
+    if len(p) < 2:
+        return []
+    d = np.abs(np.diff(p))
+    order = np.argsort(-d, kind="stable")
+    chosen: list[int] = []
+    for i in order:
+        if d[i] < min_swing - 1e-9:
+            break
+        t = int(i) + 1
+        if all(abs(t - c) >= min_gap for c in chosen):
+            chosen.append(t)
+        if len(chosen) == k:
+            break
+    return sorted(chosen)
+
+
+def _hero(hid: Any) -> str:
+    if hid is None:
+        return "a hero"
+    return constants()["hero_dname"].get(int(hid), str(hid))
+
+
+def describe(
+    minute: int,
+    events: pl.DataFrame,
+    players: pl.DataFrame,
+    my_slot: int,
+) -> list[str]:
+    """Plain-language notes on what happened around a swing at `minute` (from my side)."""
+    c = constants()
+    me = players.filter(pl.col("slot") == my_slot).row(0, named=True)
+    my_rad = bool(me["is_radiant"])
+    lo, hi = 60 * (minute - 1) - WINDOW_BEFORE_S, 60 * minute
+    ev = events.filter((pl.col("time_s") > lo) & (pl.col("time_s") <= hi))
+    notes: list[str] = []
+
+    deaths = ev.filter(pl.col("kind") == "death").sort("time_s")
+    if deaths.height:
+        ally = deaths.filter(pl.col("is_radiant") == my_rad)
+        enemy = deaths.filter(pl.col("is_radiant") != my_rad)
+        times = deaths["time_s"].to_list()
+        fight = any(
+            sum(1 for u in times if 0 <= u - t <= FIGHT_WINDOW_S) >= FIGHT_MIN_DEATHS for t in times
+        )
+        label = "Team fight" if fight else "Pick-offs"
+        parts = []
+        if enemy.height:
+            parts.append(f"{enemy.height} enemy death{'s' * (enemy.height > 1)}")
+        if ally.height:
+            parts.append(f"{ally.height} allied death{'s' * (ally.height > 1)}")
+        start = int(deaths["time_s"].min())
+        notes.append(f"{label} around {start // 60}:{start % 60:02d}: " + ", ".join(parts) + ".")
+        if ally.filter(pl.col("slot") == my_slot).height:
+            notes.append("You were among the allied deaths.")
+
+    towers = ev.filter(pl.col("kind") == "tower_lost")
+    if towers.height:
+        lost = towers.filter(pl.col("is_radiant") == my_rad).height
+        taken = towers.height - lost
+        if taken:
+            notes.append(f"Your team destroyed {taken} tower{'s' * (taken > 1)}.")
+        if lost:
+            notes.append(f"Your team lost {lost} tower{'s' * (lost > 1)}.")
+
+    buys = ev.filter(pl.col("kind") == "purchase")
+    if buys.height and "item_id" in buys.columns:
+        for r in buys.iter_rows(named=True):
+            key = c["item_name"].get(r["item_id"])
+            cost = c["item_cost"].get(key, 0) if key else 0
+            if key and cost and cost >= BIG_ITEM_COST and not key.startswith("recipe"):
+                who = "Ally" if r["is_radiant"] == my_rad else "Enemy"
+                you = r["slot"] == my_slot
+                name = c["item_dname"].get(key, key)
+                notes.append(
+                    f"{'You' if you else who + ' ' + _hero(r['hero_id'])} completed {name}."
+                )
+
+    if not notes:
+        notes.append(
+            "No fight or objective in this window: the change comes from networth/XP shifting "
+            "(farm, a stacked camp, or a fight just before)."
+        )
+    return notes
+
+
+def key_moments(
+    p_my: np.ndarray,
+    events: pl.DataFrame,
+    players: pl.DataFrame,
+    my_slot: int,
+    k: int = 3,
+) -> list[KeyMoment]:
+    out = []
+    for t in find_swings(p_my, k=k):
+        out.append(
+            KeyMoment(
+                minute=t,
+                p_before=float(p_my[t - 1]),
+                p_after=float(p_my[t]),
+                notes=describe(t, events, players, my_slot),
+            )
+        )
+    return out

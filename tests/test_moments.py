@@ -1,0 +1,82 @@
+import numpy as np
+import polars as pl
+
+from dotawise.moments import describe, find_swings, key_moments, my_team_curve
+
+
+def test_find_swings_largest_and_spaced():
+    p = np.array([0.5, 0.5, 0.52, 0.30, 0.28, 0.27, 0.45, 0.47, 0.48, 0.80, 0.81])
+    assert find_swings(p, k=3) == [3, 6, 9]
+    # Adjacent big swings: the second-largest within 3 minutes is skipped.
+    q = np.array([0.5, 0.2, 0.6, 0.6, 0.6, 0.7])
+    assert find_swings(q, k=2, min_gap=3) == [2, 5]
+    assert find_swings(np.array([0.5])) == []
+
+
+def test_find_swings_ignores_small_moves():
+    p = np.array([0.50, 0.51, 0.49, 0.50, 0.60, 0.61, 0.60, 0.62])
+    assert find_swings(p, k=3) == [4]  # only the 10-point move counts
+    assert find_swings(np.full(20, 0.5) + np.arange(20) * 0.01) == []
+
+
+def test_curve_flips_for_dire():
+    p = np.array([0.6, 0.7])
+    assert np.allclose(my_team_curve(p, False), [0.4, 0.3])
+
+
+def players():
+    return pl.DataFrame(
+        {
+            "slot": list(range(10)),
+            "hero_id": [29, 86, 88, 102, 5, 1, 2, 3, 4, 6],
+            "is_radiant": [True] * 5 + [False] * 5,
+        }
+    )
+
+
+def events():
+    rows = [
+        # Team fight at ~22:40: me (slot 0) + one ally die, two enemies die.
+        {"time_s": 1355, "kind": "death", "slot": 0, "hero_id": 29, "is_radiant": True},
+        {"time_s": 1360, "kind": "death", "slot": 1, "hero_id": 86, "is_radiant": True},
+        {"time_s": 1362, "kind": "death", "slot": 6, "hero_id": 2, "is_radiant": False},
+        {"time_s": 1366, "kind": "death", "slot": 7, "hero_id": 3, "is_radiant": False},
+        {"time_s": 1370, "kind": "tower_lost", "slot": None, "hero_id": None, "is_radiant": True},
+        {
+            "time_s": 1375,
+            "kind": "purchase",
+            "slot": 5,
+            "hero_id": 1,
+            "is_radiant": False,
+            "item_id": 1,
+        },  # Blink Dagger (2250)
+        {"time_s": 300, "kind": "death", "slot": 2, "hero_id": 88, "is_radiant": True},
+    ]
+    return pl.DataFrame(rows, infer_schema_length=None)
+
+
+def test_describe_window_and_wording():
+    notes = describe(23, events(), players(), my_slot=0)
+    text = " ".join(notes)
+    assert "Team fight around 22:35" in text
+    assert "2 enemy deaths" in text and "2 allied deaths" in text
+    assert "You were among the allied deaths." in text
+    assert "Your team lost 1 tower." in text
+    assert "Enemy Anti-Mage completed Blink Dagger." in text
+    assert "mistake" not in text.lower()
+    # The minute-5 death is outside the window.
+    assert "5:00" not in text
+
+
+def test_quiet_window_note():
+    notes = describe(40, events(), players(), my_slot=0)
+    assert notes[0].startswith("No fight or objective")
+
+
+def test_key_moments_end_to_end():
+    p = np.full(30, 0.5)
+    p[23:] = 0.3
+    km = key_moments(p, events(), players(), my_slot=0, k=1)
+    assert km[0].minute == 23
+    assert round(km[0].delta, 2) == -0.2
+    assert "fell from 50% to 30%" in km[0].headline()

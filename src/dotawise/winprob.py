@@ -1,0 +1,271 @@
+"""Win-probability models: P(Radiant wins | state at minute t). See SPEC §6.1, DECISIONS.md.
+
+* Splits are by match start time (train < val < test); my own games are never in any of them.
+* Baseline: logistic regression on networth lead and minute (plus their interaction, so a lead
+  can matter differently early vs late).
+* Main: LightGBM with monotone constraints on the obviously-signed features, early stopping on
+  the validation block.
+* Evaluation at fixed minutes (5/10/20/30/40) -> one row per match per bucket, so bootstrap
+  resampling over matches gives honest CIs.
+"""
+
+from __future__ import annotations
+
+import json
+import pickle
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import lightgbm as lgb
+import numpy as np
+import polars as pl
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+
+from .features import BASE_FEATURES
+
+BUCKETS = (5, 10, 20, 30, 40)
+MONOTONE = {
+    "nw_lead": 1,
+    "xp_lead": 1,
+    "kill_diff": 1,
+    "nw_lead_rel": 1,
+    "rad_towers_lost": -1,
+    "dire_towers_lost": 1,
+}
+
+
+# --------------------------------------------------------------------------- splits
+
+
+@dataclass
+class Split:
+    train: list[int]
+    val: list[int]
+    test: list[int]
+    boundaries: dict[str, int] = field(default_factory=dict)
+
+
+def time_split(matches: pl.DataFrame, val_frac: float = 0.15, test_frac: float = 0.15) -> Split:
+    """Chronological split of training-eligible matches (keep AND NOT is_mine)."""
+    m = matches.filter(pl.col("keep") & ~pl.col("is_mine")).sort("start_time", "match_id")
+    n = m.height
+    n_test = int(round(n * test_frac))
+    n_val = int(round(n * val_frac))
+    ids = m["match_id"].to_list()
+    st = m["start_time"].to_list()
+    tr, va, te = ids[: n - n_val - n_test], ids[n - n_val - n_test : n - n_test], ids[n - n_test :]
+    b = {
+        "train_end": st[len(tr) - 1] if tr else 0,
+        "val_end": st[len(tr) + len(va) - 1] if va else 0,
+        "test_start": st[n - n_test] if te else 0,
+    }
+    return Split(tr, va, te, b)
+
+
+def assert_disjoint(split: Split, forbidden: set[int]) -> None:
+    for name in ("train", "val", "test"):
+        bad = set(getattr(split, name)) & forbidden
+        if bad:
+            raise AssertionError(f"{len(bad)} forbidden matches (e.g. my games) in {name}")
+
+
+# --------------------------------------------------------------------------- models
+
+
+def baseline_matrix(df: pl.DataFrame) -> np.ndarray:
+    nw = df["nw_lead"].fill_null(0).to_numpy() / 1000.0
+    mi = df["minute"].to_numpy().astype(float)
+    return np.column_stack([nw, mi, nw * mi / 10.0])
+
+
+class Baseline:
+    name = "baseline_logreg"
+
+    def __init__(self) -> None:
+        self.model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+
+    def fit(self, df: pl.DataFrame, y: np.ndarray) -> Baseline:
+        self.model.fit(baseline_matrix(df), y)
+        return self
+
+    def predict(self, df: pl.DataFrame) -> np.ndarray:
+        return self.model.predict_proba(baseline_matrix(df))[:, 1]
+
+
+class LGBMWinProb:
+    name = "lightgbm"
+
+    def __init__(self, features: list[str] | None = None, params: dict[str, Any] | None = None):
+        self.features = features or list(BASE_FEATURES)
+        self.params = {
+            "objective": "binary",
+            "learning_rate": 0.03,
+            "num_leaves": 31,
+            "min_child_samples": 200,
+            "subsample": 0.8,
+            "subsample_freq": 1,
+            "colsample_bytree": 0.8,
+            "reg_lambda": 1.0,
+            "verbose": -1,
+            "seed": 42,
+            **(params or {}),
+        }
+        self.params["monotone_constraints"] = [MONOTONE.get(f, 0) for f in self.features]
+        self.booster: lgb.Booster | None = None
+
+    def _x(self, df: pl.DataFrame) -> np.ndarray:
+        return df.select(self.features).to_numpy().astype(np.float64)
+
+    def fit(
+        self,
+        df: pl.DataFrame,
+        y: np.ndarray,
+        val_df: pl.DataFrame | None = None,
+        val_y: np.ndarray | None = None,
+        num_boost_round: int = 3000,
+    ) -> LGBMWinProb:
+        dtrain = lgb.Dataset(self._x(df), y, feature_name=self.features, free_raw_data=False)
+        valid = []
+        callbacks = []
+        if val_df is not None and val_y is not None and val_df.height:
+            valid = [lgb.Dataset(self._x(val_df), val_y, reference=dtrain)]
+            callbacks = [lgb.early_stopping(100, verbose=False)]
+        self.booster = lgb.train(
+            self.params,
+            dtrain,
+            num_boost_round=num_boost_round,
+            valid_sets=valid,
+            callbacks=callbacks,
+        )
+        return self
+
+    def predict(self, df: pl.DataFrame) -> np.ndarray:
+        assert self.booster is not None, "model not fitted"
+        return self.booster.predict(self._x(df), num_iteration=self.booster.best_iteration or None)
+
+    def importance(self) -> dict[str, float]:
+        assert self.booster is not None
+        g = self.booster.feature_importance("gain")
+        return dict(sorted(zip(self.features, g.tolist(), strict=True), key=lambda kv: -kv[1]))
+
+
+# --------------------------------------------------------------------------- evaluation
+
+
+def _metrics(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
+    p = np.clip(p, 1e-6, 1 - 1e-6)
+    out = {"log_loss": float(log_loss(y, p, labels=[0, 1])), "brier": float(brier_score_loss(y, p))}
+    out["auc"] = float(roc_auc_score(y, p)) if len(set(y.tolist())) == 2 else float("nan")
+    out["ece"] = ece(y, p)
+    return out
+
+
+def ece(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> float:
+    """Expected calibration error: bin-size-weighted |mean prediction - win rate|, 10 equal bins."""
+    bins = np.clip((p * n_bins).astype(int), 0, n_bins - 1)
+    total = 0.0
+    for b in range(n_bins):
+        m = bins == b
+        if m.any():
+            total += m.sum() * abs(float(p[m].mean()) - float(y[m].mean()))
+    return total / len(y)
+
+
+def evaluate(
+    y: np.ndarray,
+    p: np.ndarray,
+    minutes: np.ndarray,
+    buckets: tuple[int, ...] = BUCKETS,
+    n_boot: int = 500,
+    seed: int = 0,
+) -> dict[str, dict[str, Any]]:
+    """Metrics at each minute bucket (one row per match), with 95% bootstrap CIs."""
+    rng = np.random.default_rng(seed)
+    res: dict[str, dict[str, Any]] = {}
+    for b in buckets:
+        mask = minutes == b
+        yb, pb = y[mask], p[mask]
+        if len(yb) < 2:
+            res[str(b)] = {"n": int(len(yb))}
+            continue
+        point = _metrics(yb, pb)
+        boots: dict[str, list[float]] = {k: [] for k in point}
+        for _ in range(n_boot):
+            idx = rng.integers(0, len(yb), len(yb))
+            mb = _metrics(yb[idx], pb[idx])
+            for k, v in mb.items():
+                boots[k].append(v)
+        res[str(b)] = {"n": int(len(yb))}
+        for k, v in point.items():
+            arr = np.array(boots[k])
+            arr = arr[~np.isnan(arr)]
+            lo, hi = np.percentile(arr, [2.5, 97.5]) if len(arr) else (np.nan, np.nan)
+            res[str(b)][k] = {"value": v, "ci": [float(lo), float(hi)]}
+    return res
+
+
+def paired_delta(
+    y: np.ndarray,
+    p_a: np.ndarray,
+    p_b: np.ndarray,
+    minutes: np.ndarray,
+    metric: str = "log_loss",
+    buckets: tuple[int, ...] = BUCKETS,
+    n_boot: int = 1000,
+    seed: int = 0,
+) -> dict[str, dict[str, float]]:
+    """Paired bootstrap of metric(b) - metric(a) per bucket (negative = b better for losses)."""
+    rng = np.random.default_rng(seed)
+    out = {}
+    for bkt in buckets:
+        m = minutes == bkt
+        if m.sum() < 10:
+            continue
+        yy, aa, bb = y[m], p_a[m], p_b[m]
+        d = []
+        for _ in range(n_boot):
+            i = rng.integers(0, len(yy), len(yy))
+            d.append(_metrics(yy[i], bb[i])[metric] - _metrics(yy[i], aa[i])[metric])
+        arr = np.array(d)
+        out[str(bkt)] = {
+            "delta": float(_metrics(yy, bb)[metric] - _metrics(yy, aa)[metric]),
+            "ci": [float(np.percentile(arr, 2.5)), float(np.percentile(arr, 97.5))],
+        }
+    return out
+
+
+def reliability(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> list[dict[str, float]]:
+    bins = np.clip((p * n_bins).astype(int), 0, n_bins - 1)
+    rows = []
+    for b in range(n_bins):
+        m = bins == b
+        if m.sum():
+            rows.append(
+                {
+                    "bin": b,
+                    "n": int(m.sum()),
+                    "mean_pred": float(p[m].mean()),
+                    "frac_pos": float(y[m].mean()),
+                }
+            )
+    return rows
+
+
+# --------------------------------------------------------------------------- persistence
+
+
+def save(models: dict[str, Any], meta: dict[str, Any], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for name, m in models.items():
+        with open(out_dir / f"{name}.pkl", "wb") as f:
+            pickle.dump(m, f)
+    (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, default=str))
+
+
+def load(out_dir: Path, name: str = "lightgbm") -> Any:
+    with open(out_dir / f"{name}.pkl", "rb") as f:
+        return pickle.load(f)  # noqa: S301 - our own artefact, written by save()
