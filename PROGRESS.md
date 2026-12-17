@@ -142,3 +142,11 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
 - Paired test against STRATZ's own curve (D36): significant at minute 40 only. README and the
   Model report now claim only that; the report shows the paired difference with its interval.
   `pipeline.stratz_rows` + paired deltas in `stratz_benchmark`; `scripts/stratz_paired.py`.
+
+## OpenDota accuracy check (2026-12-18)
+- `source_check.py` + `scripts/opendota_check.py` (D37): 149 test matches scored from STRATZ and
+  from OpenDota; no significant accuracy difference at any report minute, win chance moves
+  0.5–1.0 points on average. Results on the Model report page.
+- OpenDota level-ups rebuilt from XP (`normalize.LEVEL_XP`, `levels_from_xp`); `lvl6_diff` no
+  longer null for OpenDota games. OpenDota client now at 54 calls/minute (90% of 60).
+- Coverage before parse requests: 5%. 469 OpenDota calls, 0 STRATZ calls. 6 new tests.

@@ -214,6 +214,46 @@ if bias_file.exists():
 else:
     st.info("Run `scripts/second_seed.py`, then `scripts/bias_check.py`.")
 
+st.markdown("#### Same matches, read from OpenDota")
+od_file = DATA_DIR / "reports" / "opendota_check.json"
+if od_file.exists():
+    oj = json.loads(od_file.read_text())
+    mt, dl, gp = oj["metrics"], oj["minus_reference"]["opendota"], oj["abs_gap_to_reference"]
+    st.write(
+        f"A public version would read visitors' matches from OpenDota instead of STRATZ. "
+        f"{oj['n_matches']} test matches were fetched from OpenDota, converted, and scored by the "
+        "same model. OpenDota lacks the inventory inputs (Aegis, Cheese, Rapier, Gem), and "
+        "level-ups are rebuilt from XP (D37):"
+    )
+    st.dataframe(
+        pl.DataFrame(
+            [
+                {
+                    "Minute": int(b),
+                    "Log loss, STRATZ data": round(mt["stratz"][b]["log_loss"]["value"], 3),
+                    "Log loss, OpenDota data": round(mt["opendota"][b]["log_loss"]["value"], 3),
+                    "Difference [95%]": f"{dl[b]['delta']:+.4f} [{dl[b]['ci'][0]:+.4f}, "
+                    f"{dl[b]['ci'][1]:+.4f}]",
+                    "Win chance moved, mean (points)": round(100 * gp["opendota"][b]["mean"], 1),
+                    "Win chance moved, 90th pct": round(100 * gp["opendota"][b]["p90"], 1),
+                }
+                for b in dl
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+        alt="The model's accuracy on the same test matches read from STRATZ and from OpenDota",
+    )
+    c = oj["coverage"]
+    st.caption(
+        f"Of {oj['sampled']} sampled test matches, {c['parsed']} were parsed on OpenDota after "
+        "parse requests; before them only about 5% were. Differences are paired over matches."
+    )
+    if oj.get("model") != d.name:
+        st.caption(f"Measured on model {oj.get('model')}; rerun scripts/opendota_check.py.")
+else:
+    st.info("Run `scripts/opendota_check.py`.")
+
 st.markdown("#### Foundation model benchmark: TabPFN")
 tab_file = DATA_DIR / "reports" / "tabpfn_benchmark.json"
 if tab_file.exists():

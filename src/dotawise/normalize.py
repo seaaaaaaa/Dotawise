@@ -29,6 +29,30 @@ import numpy as np
 
 XP_TRICKLE_PER_MIN: dict[int, float] = {191: 49.1, 192: 49.1}  # STRATZ gameVersionId -> XP/min
 DEFAULT_TRICKLE = 49.1
+# XP (STRATZ semantics, i.e. OpenDota xp_t minus trickle) at which a hero has reached each level,
+# for OpenDota matches, which have no level-up times. Fitted on 2,000 training-block STRATZ 7.42
+# matches against their level-up events (DECISIONS D37): "level >= 6" agrees at 99.5% of minute
+# boundaries, the exact level at 90%, within one level at 100%.
+LEVEL_XP: dict[int, int] = {
+    2: 186, 3: 503, 4: 955, 5: 1658, 6: 2406, 7: 3222, 8: 4158, 9: 5187, 10: 6333,
+    11: 7522, 12: 8793, 13: 10146, 14: 11594, 15: 13083, 16: 14695, 17: 16341, 18: 18083,
+    19: 19922, 20: 21810, 21: 23955, 22: 26264, 23: 28796, 24: 31530, 25: 34425, 26: 38383,
+    27: 43317, 28: 49076, 29: 55864, 30: 62940,
+}  # fmt: skip
+
+
+def levels_from_xp(xp: list[float | None]) -> list[tuple[int, int]]:
+    """(time_s, level) level-ups from per-minute XP: first minute boundary at or above each
+    threshold. Minute granularity, so a level-up counts at the next full minute."""
+    out, reached = [], 1
+    for mm, v in enumerate(xp):
+        if v is None:
+            continue
+        while reached + 1 in LEVEL_XP and v >= LEVEL_XP[reached + 1]:
+            reached += 1
+            out.append((60 * mm, reached))
+    return out
+
 
 Tables = dict[str, list[dict[str, Any]]]
 
@@ -386,6 +410,8 @@ def opendota_to_canonical(m: dict[str, Any], game_version_id: int | None = None)
             if nw[mm] is not None:
                 (rad_nw if is_rad else dire_nw)[mm] += nw[mm]
         base = {"match_id": mid, "slot": slot, "hero_id": hid, "is_radiant": is_rad}
+        for ts, lvl in levels_from_xp(xp):
+            t["events"].append({**base, "time_s": ts, "kind": "level", "level": lvl})
         for kind, key in (("obs", "obs_log"), ("sen", "sen_log")):
             for w in p.get(key) or []:
                 t["events"].append(

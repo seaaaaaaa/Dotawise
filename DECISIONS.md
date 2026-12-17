@@ -426,3 +426,29 @@ ours minus STRATZ, log loss:
 Public text (README, Model report) now claims only the minute-40 result; the table keeps the raw
 numbers. `stratz_benchmark` saves these paired differences on every retrain, so the next model's
 claim is checked by the same test. More test matches would be needed to resolve minutes 10–30.
+
+## D37 — The model holds up on OpenDota data (2026-12-18)
+Question for a public demo that reads visitors' matches from OpenDota: does the model, trained on
+STRATZ data, still work on OpenDota's converted version of a match? `scripts/opendota_check.py`
+samples 150 test-block matches (seed 0), fetches them from OpenDota and scores three versions with
+the production model: STRATZ as trained, STRATZ without the inventory inputs OpenDota cannot
+supply (Aegis, Cheese, Rapier, Gem), and the OpenDota conversion. 469 OpenDota calls, 0 STRATZ.
+- Coverage: only 8 of 150 (5%) were parsed on OpenDota. After parse requests (13 s apart; OpenDota
+  answered HTTP 429 several times, 1 request failed) 149 of 150 were.
+- Accuracy, OpenDota minus STRATZ, paired over 149 matches, log loss: 5: +0.0025 [−0.0011,
+  +0.0066]; 10: +0.0005 [−0.0032, +0.0041]; 20: +0.0005 [−0.0028, +0.0042]; 30: +0.0010
+  [−0.0037, +0.0054]; 40: −0.0005 [−0.0095, +0.0090]. No interval excludes zero, and all are
+  below 0.003 in size.
+- Predictions move little: mean |change in win chance| 0.5–0.6 points at minutes 5–30, 1.0 at
+  40; 90th percentile 1.0–1.4 points (2.9 at 40).
+- The missing inventory inputs change nothing measurable (≤ 0.0005).
+- Inputs that differ most, relative to their spread: heroes dead now (18%; OpenDota's kill log
+  misses kills, D7) and dead networth (16%), XP lead and its trend (2.5–4.6%, the XP trickle
+  conversion). Buildings, draft and items match exactly.
+Fix made along the way: OpenDota has no level-up times, so `lvl6_diff` was null on every OpenDota
+row. Level-ups are now rebuilt from per-minute XP with thresholds fitted on 2,000 training-block
+STRATZ matches (`normalize.LEVEL_XP`): "level ≥ 6" agrees with STRATZ's own level-ups at 99.5% of
+minute boundaries; on the 149 matches `lvl6_diff` now differs in 7% of rows instead of 100%.
+For the demo: the model can be used on OpenDota matches as is; the real constraints are parse
+coverage (most matches need a parse request first) and OpenDota's rate limits, which pushed back
+below the published 60 calls/minute.

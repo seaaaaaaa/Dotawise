@@ -1,7 +1,8 @@
 """OpenDota client (ported from the feasibility check's dota_feasibility.py).
 
-Free tier: we stay under ~55 requests/minute, back off on 429/5xx (honouring Retry-After), and
-cache GET bodies under data/raw/opendota/cache/. Parsed matches are cached forever.
+Free tier: we stay under 54 requests/minute (90% of 60), back off on 429/5xx (honouring
+Retry-After), and cache GET bodies under data/raw/opendota/cache/. Parsed matches are cached
+forever.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from .config import OPENDOTA_RAW
 
 API = "https://api.opendota.com/api"
 CACHE_DIR = OPENDOTA_RAW / "cache"
-MIN_INTERVAL = 60 / 55
+MIN_INTERVAL = 60 / 54  # 90% of the free tier's 60 per minute
 HOUR = 3600
 STEAM64_OFFSET = 76561197960265728
 

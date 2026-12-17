@@ -40,6 +40,8 @@ never used for training or model selection:
 - It beats the baseline at every minute; all paired 95% bootstrap intervals exclude zero.
 - It beats STRATZ's own win-rate curve at minute 40 (paired difference −0.041 log loss, 95%
   interval −0.071 to −0.012), on the 926 test matches where STRATZ publishes that curve.
+- Read from OpenDota instead of STRATZ (149 test matches, D37), accuracy is unchanged within
+  0.003 log loss at every minute, so the model can score matches from either source.
 - On my own 23 games, which are always held out, log loss falls from 0.66 at minute 5 to 0.25
   at minute 40.
 

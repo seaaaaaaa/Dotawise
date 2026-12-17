@@ -25,7 +25,7 @@ requires identical rows, and injects a future event to check it appears only fro
 | `rad_dead`, `dire_dead`, `dead_diff` | deaths with s ≤ 60t < s + time_dead | uses the actual death duration only to say whether the hero is dead *at* 60t (true state, buybacks included); time left to respawn is not used because it would reveal a later buyback. OpenDota has no duration: estimated from game time (14 s + 1.5 s per minute, 6–100 s). |
 | `max_nw_diff` | state at t | richest Radiant hero minus richest Dire hero, networth row t |
 | `core_nw_diff` | state at t | top-two networth per side, Radiant minus Dire |
-| `lvl6_diff` | level-6 times ≤ 60t | heroes with their ultimate; null for OpenDota (no level times) |
+| `lvl6_diff` | level-6 times ≤ 60t | heroes with their ultimate; for OpenDota, level-ups rebuilt from per-minute XP (`normalize.LEVEL_XP`, D37) |
 | `bkb_diff` | purchases ≤ 60t | Black King Bars bought |
 | `big_items_diff` | purchases ≤ 60t | finished items costing ≥ 3,500 (no recipes, no Roshan drops) |
 
