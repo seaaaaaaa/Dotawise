@@ -368,21 +368,41 @@ def _erf(x: float) -> float:
     return erf(x)
 
 
-def biggest_gap(gaps: pl.DataFrame, min_p: float = 0.8) -> dict[str, Any] | None:
-    """The metric where I am most clearly behind winning Crusader peers, or None."""
+def rank_gaps(gaps: pl.DataFrame, min_p: float = 0.8, max_p: float = 1.01) -> pl.DataFrame:
+    """Measures where I am behind winning peers with min_p <= p_behind < max_p, clearest first.
+
+    A gap my own games point against (raw average on the better side) is never reported.
+    """
     if gaps.height == 0:
-        return None
-    g = gaps.filter((pl.col("p_behind") >= min_p) & pl.col("est").is_not_null())
-    # Never report a gap my own games point against (raw average on the better side).
+        return gaps
+    g = gaps.filter(
+        (pl.col("p_behind") >= min_p) & (pl.col("p_behind") < max_p) & pl.col("est").is_not_null()
+    )
     g = g.filter(
         pl.col("my_raw").is_null() | ((pl.col("my_raw") - pl.col("peer")) * pl.col("direction") < 0)
     )
-    if g.height == 0:
-        return None
-    g = g.with_columns((-pl.col("direction") * pl.col("z_est")).alias("_worse")).sort(
+    return g.with_columns((-pl.col("direction") * pl.col("z_est")).alias("_worse")).sort(
         "_worse", descending=True
     )
-    return g.row(0, named=True)
+
+
+def rank_strengths(gaps: pl.DataFrame, min_p: float = 0.8) -> pl.DataFrame:
+    """Measures where I am ahead of winning peers with probability >= min_p, clearest first."""
+    if gaps.height == 0:
+        return gaps
+    g = gaps.filter((1 - pl.col("p_behind") >= min_p) & pl.col("est").is_not_null())
+    g = g.filter(
+        pl.col("my_raw").is_null() | ((pl.col("my_raw") - pl.col("peer")) * pl.col("direction") > 0)
+    )
+    return g.with_columns((pl.col("direction") * pl.col("z_est")).alias("_better")).sort(
+        "_better", descending=True
+    )
+
+
+def biggest_gap(gaps: pl.DataFrame, min_p: float = 0.8) -> dict[str, Any] | None:
+    """The metric where I am most clearly behind winning Crusader peers, or None."""
+    g = rank_gaps(gaps, min_p)
+    return g.row(0, named=True) if g.height else None
 
 
 def describe_gap(r: dict[str, Any], role: str, hero: str | None = None) -> str:

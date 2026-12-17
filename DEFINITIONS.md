@@ -39,6 +39,24 @@
 - **What moved the model** (D28): the swing split into feature groups by TreeSHAP, in win-chance
   points for my team; the parts add up to the swing. It describes the model's inputs, not who
   did what.
+  On the Coach page it is labelled **What the model reacted to** (D34).
+- **Turning point**: the Coach page's name for a key moment (D34).
+- **Decided from**: the last minute my team's win chance crossed 50%; it stayed on one side
+  afterwards ("Whole game" if it never crossed). Minute 0 (draft only) is ignored.
+
+## Coach page wording (D34)
+- **Focus**: a habit to practise, from the benchmark gap rule (≥ 80% likely behind the winners'
+  average and my raw average on the worse side); up to 3 (D35).
+- **Worth watching**: 65–80% likely behind, raw average on the worse side; up to 3.
+- **Keep doing**: ≥ 80% likely ahead, raw average on the better side; up to 3.
+- **From this game**: a measure where this one game was at least one winners' standard deviation
+  worse; a note for the next game, not a habit.
+- **Hero suggestions vs habits**: the Coach page uses estimates for this game's hero; the Habits
+  page uses role-level estimates across all heroes (each game against winners on its own hero
+  and position, then pooled).
+- **Above / About / Below average** (this game vs winners): this game's value is at least half a
+  winners' standard deviation better / within half / at least half worse, in the measure's good
+  direction (fewer deaths, earlier timings, more wards).
 
 ## Benchmarks (checkpoint 3)
 - **Peer group**: Crusader matches (average rank 31–35) that pass the match filters, current

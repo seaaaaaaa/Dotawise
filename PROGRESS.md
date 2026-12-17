@@ -63,7 +63,7 @@ Next
 
 Model v5 (2026-12-17)
 - Default `--features v5` with LightGBM `extra_trees`. Test log loss improved at every minute
-  (minute 40: 0.378 → 0.372); beats STRATZ's own win-rate curve from minute 10 (D22).
+  (minute 40: 0.378 → 0.372); beats STRATZ's own win-rate curve at minute 40 (paired test, D36).
 - Selection protocol for model changes: early stop on half of validation, select on the other half.
 
 ## Checkpoint 3 — coaching, automation, docs (2026-12-17)
@@ -120,3 +120,25 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
 - Respawn/buyback features (D33): `respawn.py`, 6 leakage tests, feature set `v6`. Late-game gain
   ~0.001–0.002 (significant on validation, same direction on test); production stays v5;
   replay fetch for gold on hand not worth it.
+
+## Coach page redesign (2026-12-18)
+- Coach page rewritten (D34): game summary and four headline numbers, turning-point cards with a
+  plain "What the model reacted to" sentence (exact SHAP list in a popover), one focus for the
+  next games, this game vs winning Crusader players, details in expanders. Review buttons and
+  their saved verdicts unchanged.
+- `coaching.py` holds all the wording, with 12 tests (sign handling, comeback/slip, never
+  crossed 50%, number formats, "no data" rows, no blame words). Checked on 6 real games through
+  Streamlit's agent API; no warnings in the server log.
+
+## More suggestions and a Habits page (2026-12-18)
+- Suggestions in tiers (D35): focus, worth watching, keep doing (up to 3 each, from shrunk
+  estimates) and "from this game" notes. Coach page keeps the hero-specific ones; the new Habits
+  page gathers the hero-independent ones per role, top focus across roles, and the weekly trend.
+- New: `benchmarks.rank_gaps` / `rank_strengths`, `coaching.suggestions` / `this_game_notes`,
+  `ui.py`, `appdata.py` (shared cache), `views/habits.py`. 15 coaching tests; 128 tests in all.
+  Both pages checked through the agent API and in the browser; no warnings.
+
+## STRATZ claim corrected (2026-12-18)
+- Paired test against STRATZ's own curve (D36): significant at minute 40 only. README and the
+  Model report now claim only that; the report shows the paired difference with its interval.
+  `pipeline.stratz_rows` + paired deltas in `stratz_benchmark`; `scripts/stratz_paired.py`.

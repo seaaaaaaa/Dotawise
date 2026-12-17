@@ -69,7 +69,14 @@ st.caption(
 
 st.markdown("#### Accuracy on the held-out test block")
 sz = (te.get("stratz_winrates") or {}).get("stratz", {})
-so = (te.get("stratz_winrates") or {}).get("lightgbm", {})
+# Paired difference, ours minus STRATZ (D36): from the training run when it saved one, else
+# from scripts/stratz_paired.py for this model.
+sd = ((te.get("stratz_winrates") or {}).get("lgbm_minus_stratz") or {}).get("log_loss", {})
+sp_file = DATA_DIR / "reports" / "stratz_paired.json"
+if not sd and sp_file.exists():
+    sp = json.loads(sp_file.read_text())
+    if sp.get("model") == d.name:
+        sd = sp["lgbm_minus_stratz"]["log_loss"]
 rows = []
 for b in BUCKETS:
     r, bl, dl = te["lightgbm"][b], te["baseline"][b], te["lgbm_minus_baseline_logloss"][b]
@@ -82,13 +89,23 @@ for b in BUCKETS:
             "Brier": round(r["brier"]["value"], 3),
             "Calibration error": round(r["ece"]["value"], 3),
             "vs logistic baseline": f"{dl['delta']:+.3f} [{dl['ci'][0]:+.3f}, {dl['ci'][1]:+.3f}]",
-            "STRATZ vs ours (same matches)": f"{sz[b]['log_loss']['value']:.3f} vs "
-            f"{so[b]['log_loss']['value']:.3f}"
-            if b in sz
+            "vs STRATZ's curve": f"{sd[b]['delta']:+.3f} [{sd[b]['ci'][0]:+.3f}, "
+            f"{sd[b]['ci'][1]:+.3f}]"
+            if b in sd
             else "",
         }
     )
 st.dataframe(pl.DataFrame(rows), hide_index=True, width="stretch")
+if sd:
+    n_sz = sz.get("5", {}).get("n")
+    st.caption(
+        'The two "vs" columns are paired log-loss differences, ours minus the other model, with '
+        "95% intervals; negative means ours is better. STRATZ's own win-rate curve is published "
+        f"for {n_sz:,} of the test matches, so that column uses those matches only."
+        if n_sz
+        else 'The two "vs" columns are paired log-loss differences, ours minus the other '
+        "model, with 95% intervals; negative means ours is better."
+    )
 mine = meta.get("mine", {}).get("lightgbm", {})
 if mine:
     st.caption(

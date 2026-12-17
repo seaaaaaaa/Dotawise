@@ -1,56 +1,37 @@
-"""Coach page: my games, win-chance curve, key moments, benchmarks, weekly habits."""
+"""Coach page: one game read like a coach would (D34).
+
+Order: how the game went (summary and curve), the turning points with what the model reacted to,
+suggestions on this hero (D35), how this game compares with winning Crusader players, then method
+details folded away. Suggestions that hold across heroes live on the Habits page.
+"""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
+import numpy as np
 import plotly.graph_objects as go
 import polars as pl
 import streamlit as st
 
-from dotawise.benchmarks import Benchmarks, biggest_gap, describe_gap
-from dotawise.config import MY_ACCOUNT_ID, TABLES_DIR
+from dotawise.appdata import get_bench, get_model, get_tables
+from dotawise.coaching import (
+    curve_facts,
+    game_story,
+    game_vs_winners,
+    plain,
+    suggestions,
+    this_game_notes,
+    why_it_moved,
+)
+from dotawise.config import MY_ACCOUNT_ID
 from dotawise.explain import MIN_DRIVER_PTS
 from dotawise.moments import key_moments, my_team_curve
 from dotawise.normalize import constants
 from dotawise.patch import model_warning
-from dotawise.pipeline import latest_model_dir, load_tables, score_and_explain
-from dotawise.progress import load_reviews, review_summary, save_review, top_habit_gaps, weekly
-from dotawise.winprob import load
-
-
-@st.cache_resource
-def get_model(name: str | None):
-    """Cached per model directory name, so a retrain (new LATEST) is picked up on refresh."""
-    d = latest_model_dir()
-    if d is None or name is None:
-        return None, None
-    import json
-
-    return load(d), json.loads((d / "meta.json").read_text())
-
-
-@st.cache_data
-def get_tables(stamp: float) -> dict[str, pl.DataFrame]:
-    """Cached per tables modification time, so a rebuild is picked up on refresh."""
-    return load_tables()
-
-
-@st.cache_resource
-def get_bench(stamp: float) -> tuple[Benchmarks, pl.DataFrame]:
-    t = get_tables(stamp)
-    b = Benchmarks().fit(t)
-    return b, b.my_games(t, MY_ACCOUNT_ID)
-
-
-def _model_name() -> str | None:
-    d = latest_model_dir()
-    return d.name if d else None
-
-
-def _tables_stamp() -> float:
-    f = TABLES_DIR / "matches.parquet"
-    return f.stat().st_mtime if f.exists() else 0.0
+from dotawise.pipeline import score_and_explain
+from dotawise.progress import load_reviews, review_summary, save_review
+from dotawise.ui import HABITS_PAGE, show_suggestions
 
 
 def game_list(t: dict[str, pl.DataFrame]) -> pl.DataFrame:
@@ -80,17 +61,17 @@ def label(r: dict) -> str:
     return f"{when} · {r['hero']} · {res} · {r['duration_s'] // 60} min"
 
 
-model, meta = get_model(_model_name())
-t = get_tables(_tables_stamp())
-st.title("Dotawise")
-if (warn := model_warning(meta)) is not None:
-    st.warning(warn)
+model, meta = get_model()
+t = get_tables()
 if model is None:
+    st.title("Coach")
     st.warning("No trained model yet. Run `uv run python scripts/train_winprob.py`.")
     st.stop()
+assert meta is not None  # saved with every model
 
 games = game_list(t)
 if games.height == 0:
+    st.title("Coach")
     st.info(
         "No games of yours in the tables yet. Run `scripts/sync_me.py` then "
         "`scripts/build_tables.py`."
@@ -99,10 +80,28 @@ if games.height == 0:
 
 rows = games.to_dicts()
 choice = st.sidebar.radio(
-    "Your recent games", range(len(rows)), format_func=lambda i: label(rows[i])
+    "Your recent games", range(len(rows)), format_func=lambda i: label(rows[i]), key="game"
 )
 g = rows[choice]
 mid = g["match_id"]
+won = bool(g["won"])
+end_min = int(g["duration_s"] // 60)
+
+bench, mine = get_bench()
+mrow = mine.filter(pl.col("match_id") == mid)
+role = None if mrow.height == 0 else mrow["role_group"][0]
+role_note = ""
+if role is not None:
+    role_note = f" · {role}" + (" (position estimated)" if mrow["pos_estimated"][0] else "")
+
+# ---------------------------------------------------------------- header
+st.title(f"{g['hero']} · {'Win' if won else 'Loss'}")
+when = datetime.fromtimestamp(g["start_time"], UTC).strftime("%d %b %Y, %H:%M")
+st.caption(f"{when} UTC · {end_min} min{role_note}")
+if (warn := model_warning(meta)) is not None:
+    st.warning(warn)
+if g.get("source") == "opendota":
+    st.caption("Data from OpenDota (STRATZ hasn't parsed this game yet); values are converted.")
 
 minutes, p_rad, shap_rows = score_and_explain(t, model, mid)
 p_my = my_team_curve(p_rad, bool(g["is_radiant"]))
@@ -113,10 +112,29 @@ ae = ae.filter(pl.col("match_id") == mid) if ae is not None else None
 moments = key_moments(
     p_my, ev, pl_, my_slot=g["slot"], aegis=ae, shap=shap_rows, features=model.features
 )
+facts = curve_facts(np.asarray(minutes), p_my)
+story = game_story(facts, moments, won, end_min)
 
-st.subheader(f"{g['hero']} — {'Win' if g['won'] else 'Loss'} ({g['duration_s'] // 60} min)")
-if g.get("source") == "opendota":
-    st.caption("Data from OpenDota (STRATZ hasn't parsed this game yet); values are converted.")
+# ---------------------------------------------------------------- how the game went
+with st.container(border=True):
+    st.subheader("How the game went", icon=":material/summarize:", anchor=False)
+    st.markdown("\n".join(f"- {s}" for s in story))
+
+with st.grid(4):
+    st.metric(
+        "Win chance at 10:00",
+        "—" if facts.at_10 is None else f"{facts.at_10:.0%}",
+        border=True,
+        help="Your team's chance of winning at 10:00, as estimated from the game state.",
+    )
+    st.metric(f"Lowest · {facts.low_min}:00", f"{facts.low:.0%}", border=True)
+    st.metric(f"Highest · {facts.high_min}:00", f"{facts.high:.0%}", border=True)
+    st.metric(
+        "Decided from",
+        "Whole game" if facts.settled is None else f"{facts.settled}:00",
+        border=True,
+        help="The last minute the win chance crossed 50%; it stayed on one side afterwards.",
+    )
 
 fig = go.Figure()
 fig.add_trace(
@@ -129,7 +147,7 @@ fig.add_trace(
         hovertemplate="%{x}:00 — %{y:.0f}%<extra></extra>",
     )
 )
-fig.add_hline(y=50, line_dash="dot", line_color="gray")
+fig.add_hline(y=50, line_dash="dot", line_color="gray", annotation_text="even")
 for i, km in enumerate(moments, 1):
     fig.add_trace(
         go.Scatter(
@@ -139,161 +157,172 @@ for i, km in enumerate(moments, 1):
             text=[str(i)],
             textposition="top center",
             marker={"size": 14, "color": "#d62728" if km.delta < 0 else "#2ca02c"},
-            name=f"Key moment {i}",
+            name=f"Turning point {i}",
             hovertext=km.headline(),
             hoverinfo="text",
             showlegend=False,
         )
     )
 fig.update_layout(
-    yaxis={"range": [0, 100], "title": "Win chance (%)"},
+    yaxis={"range": [0, 100], "title": "Your team's win chance (%)"},
     xaxis={"title": "Minute"},
-    height=420,
-    margin={"t": 20, "b": 40},
+    height=360,
+    margin={"t": 10, "b": 40},
 )
-st.plotly_chart(fig, width="stretch")
+st.plotly_chart(fig, width="stretch", alt="Win chance by minute. " + " ".join(story[:3]))
 
-st.markdown("#### Key moments")
+# ---------------------------------------------------------------- turning points
+st.subheader("Turning points", icon=":material/timeline:", anchor=False)
 st.caption(
-    "Up to three of the biggest swings in win chance in a single minute: 5 points or more, or 15 "
-    "or more in the first 10 minutes, when small skirmishes move the curve without deciding much. "
-    "They show where the game turned, not who caused it — any of the ten players can move it. "
-    "Under each, the swing is split by what the model reacted to (exact SHAP values that add "
-    "up to the swing): an explanation of the model, not a verdict on any player."
+    "The minutes where your team's win chance moved most (numbered on the chart). Any of the "
+    "ten players can move it, so these show where the game turned, not who was at fault."
 )
 if not moments:
-    st.info("No single-minute swing big enough to count: the game moved gradually.")
+    st.info("No single minute swung the game: it moved gradually.", icon=":material/info:")
 reviews = load_reviews()
-cols = st.columns(max(1, len(moments)))
-for i, (col, km) in enumerate(zip(cols, moments, strict=False), 1):
-    with col:
-        st.markdown(f"**{i}. {km.headline()}**")
-        for n in km.notes:
-            st.markdown(f"- {n}")
-        drv = [(gname, v) for gname, v in km.drivers if abs(v) >= MIN_DRIVER_PTS][:4]
-        if drv:
-            st.caption("What moved the model (SHAP, win-chance points):")
-            st.markdown(
-                "  \n".join(
-                    f"{':green' if v > 0 else ':red'}[**{v:+.0f}**] {gname}" for gname, v in drv
-                )
-            )
-        done = reviews.filter((pl.col("match_id") == mid) & (pl.col("minute") == km.minute))
-        verdict = None if done.height == 0 else bool(done["useful"][0])
-        pick = st.segmented_control(
-            "Was this moment useful?",
-            ["Useful", "Not useful"],
-            default=None if verdict is None else ("Useful" if verdict else "Not useful"),
-            key=f"r{mid}_{km.minute}",
+for i, km in enumerate(moments, 1):
+    pts = km.delta * 100
+    with st.container(border=True):
+        left, right = st.columns([1, 3], gap="medium")
+        left.metric(
+            f"#{i} · {km.minute}:00",
+            f"{km.p_after:.0%}",
+            delta=f"{pts:+.0f} pts",
+            help="Your team's win chance after this minute, and how much it moved in it.",
         )
-        if pick is not None and (verdict is None or (pick == "Useful") != verdict):
-            save_review(mid, km.minute, pick == "Useful")
-            st.rerun()
+        with right:
+            verb = "rose" if pts > 0 else "fell"
+            st.markdown(f"**Win chance {verb} from {km.p_before:.0%} to {km.p_after:.0%}.**")
+            if km.notes:
+                st.markdown("\n".join(f"- {n}" for n in km.notes))
+            else:
+                st.caption("No fights, buildings, Roshan or big items in this minute.")
+            why = why_it_moved(km.drivers, pts)
+            if why:
+                st.markdown(f"**What the model reacted to:** {why}")
+            with st.container(horizontal=True, vertical_alignment="bottom"):
+                done = reviews.filter((pl.col("match_id") == mid) & (pl.col("minute") == km.minute))
+                verdict = None if done.height == 0 else bool(done["useful"][0])
+                pick = st.segmented_control(
+                    "Was this moment useful?",
+                    ["Useful", "Not useful"],
+                    default=None if verdict is None else ("Useful" if verdict else "Not useful"),
+                    key=f"r{mid}_{km.minute}",
+                )
+                drv = [(gname, v) for gname, v in km.drivers if abs(v) >= MIN_DRIVER_PTS]
+                if drv:
+                    with st.popover(
+                        "Full breakdown", icon=":material/bar_chart:", key=f"p{mid}_{km.minute}"
+                    ):
+                        st.markdown(
+                            "  \n".join(
+                                f"{':green' if v > 0 else ':red'}[**{v:+.0f}**] "
+                                f"{plain(gname)[0].upper() + plain(gname)[1:]}"
+                                for gname, v in drv
+                            )
+                        )
+                        st.caption(
+                            "Win-chance points per group of model inputs (exact SHAP values; "
+                            "they add up to the swing). This explains the model, not a player."
+                        )
+            if pick is not None and (verdict is None or (pick == "Useful") != verdict):
+                save_review(mid, km.minute, pick == "Useful")
+                st.rerun()
 rs = review_summary()
 if rs["moments"]:
     st.caption(
-        f"Your review so far: {rs['useful']} of {rs['moments']} key moments marked useful "
-        f"({rs['hit_rate']:.0%}) across {rs['games']} games. Target: 20 games."
+        f"Your review so far: {rs['useful']} of {rs['moments']} turning points marked useful "
+        f"({rs['hit_rate']:.0%}) across {rs['games']} games."
     )
 
-# ---------------------------------------------------------------- benchmarks
-bench, mine = get_bench(_tables_stamp())
-hero_name = constants()["hero_dname"]
-mrow = mine.filter(pl.col("match_id") == mid)
-st.markdown("#### Compared with winning Crusader players")
-if mrow.height == 0 or mrow["role_group"][0] is None:
-    st.info("No benchmark for this game (position unknown).")
+# ---------------------------------------------------------------- focus and comparison
+st.subheader(f"Your focus on {g['hero']} for the next games", icon=":material/flag:", anchor=False)
+if role is None:
+    st.info("No habit comparison for this game: the position couldn't be worked out.")
 else:
-    role = mrow["role_group"][0]
     hid = int(g["hero_id"])
-    n_hero = mine.filter((pl.col("hero_id") == hid) & (pl.col("role_group") == role))[
-        "match_id"
-    ].n_unique()
     gaps = bench.gaps(mine, role, hid)
-    top = biggest_gap(gaps)
     st.caption(
-        f"{g['hero']} as {role}{' (position estimated)' if mrow['pos_estimated'][0] else ''}: "
-        f"{n_hero} game{'s' * (n_hero != 1)} this patch. With few games your numbers are pulled "
-        "towards the winners' average (and towards your habits on other heroes in this role), "
-        "so a gap only shows once your games support it."
+        f"From all your games on {g['hero']} as {role}, against winning Crusader {role} players "
+        "on the same hero. Habits that hold across all your heroes are on the Habits page."
     )
-    if top:
-        st.markdown(f"**Biggest gap:** {describe_gap(top, role, g['hero'])}")
-    else:
-        st.markdown(
-            "**No clear gap yet** — nothing is behind the winners' average with 80% confidence."
+    item = gaps.filter(pl.col("metric") == "key_item_min")["label"]
+    item_label = {"key_item_min": item[0]} if item.len() else None
+    show_suggestions(
+        suggestions(gaps, role, g["hero"]),
+        f"on {g['hero']}",
+        this_game_notes(mrow, role, item_label),
+    )
+    st.page_link(HABITS_PAGE, label="Habits across all your heroes", icon=":material/checklist:")
+
+    st.subheader("This game against winning Crusader players", anchor=False)
+    vs = game_vs_winners(
+        mrow, role, {"key_item_min": f"{item[0]} finished"} if item.len() else None
+    )
+    st.caption(
+        f"Winning Crusader {role} players on {g['hero']} (or in the role, when there are too few "
+        'on this hero). "About average" means within half the usual spread among those players.'
+    )
+    st.table(
+        vs,
+        hide_index=True,
+        alt=f"This game's {role} measures next to the winning Crusader average",
+    )
+
+    with st.expander(f"Your averages on {g['hero']}, with uncertainty", icon=":material/tune:"):
+        n_hero = mine.filter((pl.col("hero_id") == hid) & (pl.col("role_group") == role))[
+            "match_id"
+        ].n_unique()
+        st.caption(
+            f"{n_hero} game{'s' * (n_hero != 1)} on {g['hero']} as {role} this patch. With few "
+            "games your numbers are pulled towards the winners' average (and towards your habits "
+            "on other heroes in this role), so a gap only shows once your games support it."
         )
-    show = gaps.filter(pl.col("est").is_not_null()).select(
-        (pl.col("label").str.slice(0, 1).str.to_uppercase() + pl.col("label").str.slice(1)).alias(
-            "Measure"
-        ),
-        pl.col("my_raw").round(1).alias("Your average"),
-        pl.col("est").round(1).alias("Estimate"),
-        pl.format("{} to {}", pl.col("lo").round(1), pl.col("hi").round(1)).alias("90% range"),
-        pl.col("peer").round(1).alias("Winning Crusader avg"),
-        (100 * pl.col("p_behind")).round(0).cast(pl.Int64).alias("Chance you're behind (%)"),
-    )
-    st.dataframe(show, hide_index=True, width="stretch")
+        show = gaps.filter(pl.col("est").is_not_null()).select(
+            (
+                pl.col("label").str.slice(0, 1).str.to_uppercase() + pl.col("label").str.slice(1)
+            ).alias("Measure"),
+            pl.col("my_raw").round(1).alias("Your average"),
+            pl.col("est").round(1).alias("Estimate"),
+            pl.format("{} to {}", pl.col("lo").round(1), pl.col("hi").round(1)).alias("90% range"),
+            pl.col("peer").round(1).alias("Winning Crusader avg"),
+            (100 * pl.col("p_behind")).round(0).cast(pl.Int64).alias("Chance you're behind (%)"),
+        )
+        st.dataframe(
+            show,
+            hide_index=True,
+            width="stretch",
+            alt=f"Shrunk estimates of your {role} measures on {g['hero']} with 90% ranges",
+        )
 
-# ---------------------------------------------------------------- weekly progress
-st.markdown("#### Weekly habits")
-habits = top_habit_gaps(bench, mine)
-wk = weekly(mine, habits)
-if wk.height:
-    fig2 = go.Figure()
-    for c in [c for c in wk.columns if ": " in c]:
-        fig2.add_trace(go.Scatter(x=wk["week"], y=wk[c], mode="lines+markers", name=c))
-    fig2.add_hline(y=0, line_dash="dot", line_color="gray", annotation_text="winning Crusader avg")
-    fig2.add_trace(
-        go.Bar(x=wk["week"], y=wk["win_rate"], name="Win rate (%)", yaxis="y2", opacity=0.25)
-    )
-    fig2.update_layout(
-        yaxis={"title": "Habit score (0 = winners' avg, up = better)", "range": [-3, 3]},
-        yaxis2={"title": "Win rate (%)", "overlaying": "y", "side": "right", "range": [0, 100]},
-        height=360,
-        margin={"t": 20, "b": 40},
-        legend={"orientation": "h"},
-    )
-    st.plotly_chart(fig2, width="stretch")
-    st.caption(
-        "Your three biggest support/offlane habit gaps, week by week, in units of the spread "
-        "among winning Crusader players on the same hero and position. This tracks habits; it "
-        "doesn't show that changing them caused any change in results. Games per week: "
-        + ", ".join(f"{r['week']:%d %b} {r['games']}" for r in wk.iter_rows(named=True))
-        + "."
-    )
-
-with st.expander("About the model"):
+# ---------------------------------------------------------------- method
+with st.expander("How this page works", icon=":material/help:"):
     n = meta["n_matches"]
-    st.write(
-        f"LightGBM trained on {n['train']:,} earlier 7.42 matches (Herald–Archon), early-stopped "
-        f"on {n['val']:,}, tested on the {n['test']:,} most recent. Your games are never used "
-        "for training."
+    st.markdown(
+        "**Win chance.** A LightGBM model estimates your team's chance of winning at each "
+        f"minute. It was trained on {n['train']:,} earlier 7.42 matches (Herald–Archon), "
+        f"early-stopped on {n['val']:,} and tested on the {n['test']:,} most recent; your games "
+        "are never used for training. At each minute it sees only what has happened so far: "
+        "networth and XP leads and their trend, kills, buildings, heroes currently dead, big "
+        "items, Roshan and Aegis, and the draft."
     )
-    fs = meta.get("feature_set")
-    if fs in ("full", "pairs", "buildings", "v3_norank", "v3", "v5"):
-        st.write(
-            "At each minute it sees only what has happened so far: networth and XP leads and "
-            "their recent trend, kills, towers and barracks lost, heroes currently dead, the "
-            "richest heroes on each side, heroes with their ultimate (level 6), big items "
-            "finished, and draft strength "
-            "(hero win rates and how they scale into long games, learned from training matches)."
-            + (
-                " It also weighs hero pairings: allies that do better together, and heroes that "
-                "beat specific opponents, beyond what their own win rates predict."
-                if fs == "pairs"
-                else ""
-            )
-            + (
-                " It also tracks the biggest lead each side has had, how much networth is "
-                "currently dead, and who carries Cheese, Divine Rapier or Gem."
-                if fs == "v5"
-                else ""
-            )
-        )
+    st.markdown(
+        "**Turning points.** Up to three of the biggest one-minute swings: 5 points or more, or "
+        "15 or more in the first 10 minutes, when small skirmishes move the curve without "
+        "deciding much."
+    )
+    st.markdown(
+        "**What the model reacted to.** Each swing is split exactly across groups of model "
+        "inputs (SHAP values). It explains the model's estimate, not any player's decisions."
+    )
+    st.markdown(
+        "**Focus and comparison.** Measured against winning Crusader players on the same hero "
+        "and position this patch. Your averages are shrunk towards theirs until your games "
+        "show a clear difference, so one unusual game doesn't set your focus."
+    )
     t20 = meta["test"]["lightgbm"].get("20", {})
     if "log_loss" in t20:
-        st.write(
+        st.caption(
             f"Test at minute 20: log loss {t20['log_loss']['value']:.3f}, "
-            f"AUC {t20['auc']['value']:.3f}."
+            f"AUC {t20['auc']['value']:.3f}. More on the Model report page."
         )

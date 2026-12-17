@@ -4,7 +4,9 @@
 
 A personal post-match coach for Dota 2. After each game it shows:
 
-1. **Win chance, minute by minute,** from a model trained on 15,000 matches from the same patch.
+1. **A short read of the game** in plain sentences (start, comeback or slip, when it was
+   decided, the biggest turning point) and **win chance, minute by minute,** from a model
+   trained on 15,000 matches from the same patch.
 2. **The three key moments** where the game turned, with what happened around each one
    (fights, buildings, Roshan, big items), and **what moved the model**: the swing split into
    gold, XP, dead heroes, buildings, draft and so on with exact TreeSHAP values that add up to
@@ -12,7 +14,11 @@ A personal post-match coach for Dota 2. After each game it shows:
 3. **How my play compares with winning Crusader players** on the same hero and position (wards,
    deaths, lane, kill participation, key-item timing), with Bayesian shrinkage so that one or
    two games don't produce confident claims.
-4. **Weekly habits:** my three biggest support/offlane gaps, week by week, next to my win rate.
+4. **Suggestions for the next games** on that hero: focus (clear gaps), worth watching (likely
+   gaps), keep doing (clear strengths) and notes from this game, each a target with the winners'
+   average and how sure the estimate is.
+5. **A Habits page** for suggestions that hold across heroes, per role, with the weekly trend of
+   my three biggest support/offlane gaps next to my win rate.
 
 It's built for one player (Crusader, support/offlane, about 13 All Draft games a week) on patch
 7.42, and doubles as an ML engineering portfolio project. `SPEC.md` is the design;
@@ -32,7 +38,8 @@ never used for training or model selection:
 | 40 | 0.372 | 0.119 | 0.913 | 0.013 | 0.402 | 0.431 vs 0.390 |
 
 - It beats the baseline at every minute; all paired 95% bootstrap intervals exclude zero.
-- It's level with STRATZ's own win-rate curve at minute 5 and better from minute 10 on.
+- It beats STRATZ's own win-rate curve at minute 40 (paired difference −0.041 log loss, 95%
+  interval −0.071 to −0.012), on the 926 test matches where STRATZ publishes that curve.
 - On my own 23 games, which are always held out, log loss falls from 0.66 at minute 5 to 0.25
   at minute 40.
 

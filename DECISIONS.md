@@ -178,8 +178,8 @@ Reference v3 (val-sel log loss 0.4979, test 0.5154 over all rows).
 Extra trees alone on v3: −0.0016 val, −0.0023 test; the features add the rest. Default is now
 `--features v5` with `extra_trees: True`. Retrained (full validation for early stopping):
 test log loss 0.647/0.615/0.524/0.424/0.372 at 5/10/20/30/40 (v3: 0.652/0.617/0.526/0.427/0.378),
-AUC 0.669/0.719/0.814/0.885/0.913, ECE ≤ 0.028; vs STRATZ on the same matches it is level at 5 and
-better from 10 on (40: 0.390 vs 0.431).
+AUC 0.669/0.719/0.814/0.885/0.913, ECE ≤ 0.028; vs STRATZ on the same matches, see D36 for the
+paired test (40: 0.390 vs 0.431).
 Leakage tests: dead networth equals a brute-force recount at 5 minutes; trajectory uses cum_max/
 cum_min and backward diffs only; held items come from snapshot m+1 (D21) with a per-side test.
 Item coverage is low (Cheese/Rapier ever held in ~2% of matches, Gem ~10%).
@@ -329,7 +329,7 @@ LightGBM + TabPFN + logistic-baseline blend gains 0.0025 / 0.0030 / 0.0011 / 0.0
 below what the test block can resolve (paired CIs about ±0.004), and honest weights from
 validation lost (D29, D30). The limit is information, not the model family: at minute 30 the
 side LightGBM gives over 70% still loses 9.4% of 2,168 test games; more data barely moved AUC
-(D20); STRATZ's own model is at the same level (D8). So no more model mixing; further gains
+(D20); STRATZ's own curve is not significantly better at any minute (D36). So no more model mixing; further gains
 need inputs the model does not have yet.
 
 ## D32 — Data for buyback, respawn and cooldown features (2026-12-18)
@@ -373,3 +373,56 @@ this kind; the dead-hero count and dead networth already carry most of it. Not s
 production on these numbers (no report-minute gain on validation, per the protocol). Fetching
 gold on hand (≈15,000 replay calls) to refine buyback availability is not worth it: the cooldown
 part, which these rows isolate, adds at most ~0.002.
+
+## D34 — Coach page rewritten as a coach's read, numbers kept underneath (2026-12-18)
+The old page asked the reader to decode SHAP points, shrunk estimates and 90% ranges before
+learning anything. New order, top to bottom: how the game went (3–4 sentences and four numbers:
+win chance at 10:00, lowest, highest, the minute it was decided), the curve, turning points as
+full-width cards, one habit to practise, this game against winning Crusader players, then the
+estimates table, weekly trend and method folded into expanders.
+- Text comes from `coaching.py` (12 tests), not the page, so the report or a CLI can reuse it.
+- Turning-point drivers read as a sentence ("Mostly the gold lead (−19 of −27 points), then XP
+  and levels (−5); kills pulled the other way (+3)"), labelled "What the model reacted to".
+  The exact SHAP list sits in a popover. Same numbers as D28, honest label.
+- Focus: the biggest gap on this hero (D23 rule: ≥ 80% likely behind and own raw average on the
+  worse side); if none, the same rule across the role; if none, "no clear gap". Phrased as a
+  target with the winners' average and how sure we are, never as a fault in this game.
+- "This game" table: one row per role measure, this game's value against the winners' average
+  for the hero and position, "Above / About / Below average" with ±0.5 winners' spread as the
+  band. A single game is noisy, so the focus box (shrunk across games) carries the advice, and
+  the table only describes.
+Rejected: a 0–100 "game score" (it would blend measures with no tested link to winning) and
+coloured verdicts without text (colour-only meaning).
+
+## D35 — More suggestions, and a Habits page for the ones that don't depend on the hero (2026-12-18)
+One focus per game was too thin. Suggestions now come in tiers, all from the same shrunk estimates
+(D23) except the one-game notes:
+- **Focus**: ≥ 80% likely behind and my own raw average on the worse side (D23 rule), up to 3.
+- **Worth watching**: 65–80% likely behind, same raw-average check, up to 3. 65% rather than
+  lower: below that it is close to a coin flip and would mostly list noise.
+- **Keep doing**: ≥ 80% likely ahead, with the raw average on the better side, up to 3.
+- **From this game** (Coach page only): measures where this one game was at least one winners'
+  spread worse, up to 3, labelled as a note rather than a habit; dropped when the same advice is
+  already a focus or worth watching.
+Split by what they depend on:
+- Coach page: suggestions on this game's hero (`Benchmarks.gaps` with the hero). The D34
+  fallback to the role is gone; that moved to the Habits page.
+- Habits page: role-level estimates (`hero_id=None`), where each game is compared with winners
+  on the hero and position played and then pooled, so the hero mix is the same on both sides.
+  Top 3 focus items across all roles, then each role's tiers, the full table, and the weekly trend
+  (moved from the Coach page).
+Shared code: `benchmarks.rank_gaps` / `rank_strengths` (`biggest_gap` now uses `rank_gaps`),
+`coaching.suggestions` / `this_game_notes`, `ui.show_suggestions`, and `appdata` for cached loaders
+so both pages share one cache.
+
+## D36 — STRATZ comparison needs a paired test; claim only what it supports (2026-12-18)
+The README said the model was "better from minute 10 on" from point estimates alone. Paired
+bootstrap (2,000 resamples over matches, `scripts/stratz_paired.py`, saved to
+`data/reports/stratz_paired.json`) on the 926 test matches where STRATZ publishes `winRates`,
+ours minus STRATZ, log loss:
+- 5: +0.001 [−0.013, +0.016]; 10: −0.006 [−0.020, +0.008]; 20: −0.008 [−0.024, +0.008];
+  30: −0.011 [−0.028, +0.007]; 40: −0.041 [−0.071, −0.012].
+- Brier and AUC agree: only minute 40 excludes zero (Brier −0.017, AUC +0.026).
+Public text (README, Model report) now claims only the minute-40 result; the table keeps the raw
+numbers. `stratz_benchmark` saves these paired differences on every retrain, so the next model's
+claim is checked by the same test. More test matches would be needed to resolve minutes 10–30.

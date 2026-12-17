@@ -345,13 +345,12 @@ def train(
     return meta
 
 
-def stratz_benchmark(
-    matches: pl.DataFrame, te: pl.DataFrame, p_ours: np.ndarray, n_boot: int = 500
-) -> dict[str, Any]:
-    """STRATZ's own per-minute `winRates` (index m = minute m) vs ours, on the same test rows.
+def stratz_rows(
+    matches: pl.DataFrame, te: pl.DataFrame, p_ours: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(y, p_stratz, p_ours, minute) for report minutes where STRATZ has a `winRates` entry.
 
-    External reference only (DECISIONS D8): STRATZ's model and inputs are unknown to us, and it
-    has `winRates` for only part of the test matches, so both are scored on that subset.
+    One row per (match, minute), so resampling rows within a minute resamples matches.
     """
     ours = {
         (mid, mn): p
@@ -367,13 +366,31 @@ def stratz_benchmark(
                 ps.append(float(wr[b]))
                 po.append(float(ours[(mid, b)]))
                 ms.append(b)
-    if not ys:
+    return np.array(ys), np.array(ps), np.array(po), np.array(ms)
+
+
+def stratz_benchmark(
+    matches: pl.DataFrame, te: pl.DataFrame, p_ours: np.ndarray, n_boot: int = 500
+) -> dict[str, Any]:
+    """STRATZ's own per-minute `winRates` (index m = minute m) vs ours, on the same test rows.
+
+    External reference only (DECISIONS D8): STRATZ's model and inputs are unknown to us, and it
+    has `winRates` for only part of the test matches, so both are scored on that subset. The
+    paired difference (ours minus STRATZ, D36) is what any "better" claim must rest on.
+    """
+    y, ps, po, mm = stratz_rows(matches, te, p_ours)
+    if not len(y):
         return {}
-    y, mm = np.array(ys), np.array(ms)
     return {
-        "n_matches": d.height,
-        "stratz": evaluate(y, np.array(ps), mm, n_boot=n_boot),
-        "lightgbm": evaluate(y, np.array(po), mm, n_boot=n_boot),
+        "n_matches": int(
+            matches.filter(pl.col("match_id").is_in(te["match_id"].unique().implode())).height
+        ),
+        "stratz": evaluate(y, ps, mm, n_boot=n_boot),
+        "lightgbm": evaluate(y, po, mm, n_boot=n_boot),
+        "lgbm_minus_stratz": {
+            metric: paired_delta(y, ps, po, mm, metric=metric, n_boot=n_boot)
+            for metric in ("log_loss", "brier", "auc")
+        },
     }
 
 
