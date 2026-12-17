@@ -283,3 +283,67 @@ def test_building_counts_match_raw_tower_deaths(canon):
     assert last["dire_rax_lost"] == n(False, 38, 49)
     assert last["rad_t4_lost"] == n(True, 25, 25, (35,))
     assert last["rad_t_lost"] + last["dire_t_lost"] > 0
+
+
+def test_dead_networth_matches_definition(canon):
+    """Sum of networth (row m) of heroes with s <= 60m < s + time_dead, per side."""
+    f = feats(canon)
+    d = canon["events"].filter(pl.col("kind") == "death")
+    pm = canon["player_minute"]
+    for m in (5, 12, 20, 27, 35):
+        g = 60 * m
+        dead = d.filter((pl.col("time_s") <= g) & (pl.col("time_s") + pl.col("time_dead") > g))
+        dead = dead.unique("slot")
+        nw = pm.filter(pl.col("minute") == m).select("slot", "networth")
+        j = dead.join(nw, on="slot")
+        rad = j.filter(pl.col("is_radiant"))["networth"].sum()
+        dire = j.filter(~pl.col("is_radiant"))["networth"].sum()
+        r = f.filter(pl.col("minute") == m).row(0, named=True)
+        assert (r["rad_dead_nw"], r["dire_dead_nw"]) == (rad, dire), m
+        assert r["dead_nw_diff"] == rad - dire
+
+
+def test_trajectory_features(canon):
+    f = feats(canon).sort("minute")
+    lead = f["nw_lead"].to_list()
+    for m in (1, 10, 25):
+        r = f.row(m, named=True)
+        assert r["nw_lead_max"] == max(lead[: m + 1])
+        assert r["nw_lead_min"] == min(lead[: m + 1])
+        assert r["d_nw_1"] == lead[m] - lead[m - 1]
+    assert f.filter(pl.col("minute") < 10)["d_nw_10"].is_null().all()
+
+
+def test_draft_reach_rates_and_minute_selection():
+    """Hero 1 wins only games that go past 40 minutes: reach-40 rate high, reach-0 near 50%."""
+    from dotawise.draft import draft_wr_at_minute
+
+    rng = np.random.default_rng(3)
+    players, matches = [], []
+    for mid in range(600):
+        heroes = rng.choice(np.arange(2, 60), size=10, replace=False)
+        long_game = mid % 2 == 0
+        side = int(rng.integers(0, 2))
+        heroes[5 * side] = 1
+        rad_win = (side == 0) if long_game else (side == 1)
+        for i, h in enumerate(heroes):
+            players.append(
+                {"match_id": mid, "hero_id": int(h), "is_radiant": i < 5, "won": (i < 5) == rad_win}
+            )
+        matches.append({"match_id": mid, "duration_s": 50 * 60 if long_game else 25 * 60})
+    p, m = pl.DataFrame(players), pl.DataFrame(matches)
+    st = DraftStats().fit(p, m)
+    assert abs(st.wr[1] - 0.5) < 0.05
+    assert st.wr_reach[40][1] > 0.9 and st.wr_reach[0][1] < 0.55
+    one = pl.DataFrame(
+        [
+            {"match_id": 0, "hero_id": h, "is_radiant": i < 5}
+            for i, h in enumerate([1, *range(70, 79)])
+        ]
+    )
+    tr = st.transform(one)
+    f = pl.DataFrame({"match_id": [0, 0, 0], "minute": [5, 25, 45]}).join(tr, on="match_id")
+    f = draft_wr_at_minute(f).sort("minute")
+    assert f["draft_wr_t"][0] == f["draft_wr_r0"][0]
+    assert f["draft_wr_t"][1] == f["draft_wr_r20"][1]
+    assert f["draft_wr_t"][2] == f["draft_wr_r40"][2] > 2.0

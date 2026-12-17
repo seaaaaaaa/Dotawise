@@ -191,3 +191,29 @@ def test_build_tables_prefers_parsed_and_keeps_my_games(tmp_path):
     build_tables((a, b), tmp_path / "od", tmp_path / "out", my_account_id=me)
     row = pl.read_parquet(tmp_path / "out" / "matches.parquet").row(0, named=True)
     assert row["keep"] and row["is_mine"] and row["source"] == "stratz"
+
+
+def test_new_round_requeues_players_and_revives_patch_skips(tmp_path):
+    from dotawise.crawl import connect, start_new_round, stats
+
+    con = connect(tmp_path / "s.sqlite")
+    con.execute(
+        "INSERT INTO players(steam_id, status, depth, added_at) "
+        "VALUES (1,'listed',0,0),(2,'queued',1,0)"
+    )
+    rows = [
+        (10, "kept", None, 191), (11, "skipped", "patch", 194),
+        (12, "skipped", "bracket", 194), (13, "kept", None, 194),
+    ]  # fmt: skip
+    con.executemany(
+        "INSERT INTO matches(match_id, status, reason, game_version_id, first_seen_at) "
+        "VALUES (?,?,?,?,0)",
+        rows,
+    )
+    con.commit()
+    assert stats(con, (191, 192)).kept == 1
+    assert stats(con, (194,)).kept == 1  # target counts only the active patch
+    assert start_new_round(con, (194,)) == (1, 1)
+    st = dict(con.execute("SELECT match_id, status FROM matches").fetchall())
+    assert st == {10: "kept", 11: "pending", 12: "skipped", 13: "kept"}
+    assert con.execute("SELECT COUNT(*) FROM players WHERE status='queued'").fetchone()[0] == 2

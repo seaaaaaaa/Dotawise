@@ -159,3 +159,88 @@ kill −0.0005 [−0.0019, +0.0008]. The side that takes Roshan is usually alrea
 Aegis/drops show up in networth within the minute. Default stays `v3_norank`.
 Used instead in key-moment notes ("The enemy took Roshan (Aegis).") and building notes now say
 towers vs barracks and ignore fillers/Ancients.
+
+## D22 — Model v5: extra trees + lead trajectory, held items, dead networth (2026-12-17)
+Search protocol: validation split in two by match_id parity; early stopping on the even half,
+selection on the odd half (1,124 matches), paired bootstrap over matches; test only reported.
+Reference v3 (val-sel log loss 0.4979, test 0.5154 over all rows).
+
+| change | Δ val-sel [95% CI] | Δ test [95% CI] | kept |
+|---|---|---|---|
+| + lead trajectory (max/min lead so far, 1- and 10-min change) | −0.0002 [−0.0016, +0.0011] | −0.0017 [−0.0029, −0.0005] | yes |
+| + Cheese/Rapier/Gem held, dead-hero networth | ≈0 | ≈0 extra | yes (cheap, sensible) |
+| + draft win rate given the game reached minute T | worse on val buckets | +0.0012 to +0.0029 | no |
+| monotone constraints off | +0.0027 [+0.0005, +0.0048] | −0.0021 | no (val worse) |
+| 5-seed bagging, lr 0.01, 10–20% logistic blend | ≈0 | ≈ features alone | no |
+| **extra_trees** (random split thresholds) | **−0.0023 [−0.0050, +0.0002]** | **−0.0042 [−0.0059, −0.0025]** | **yes** |
+| extra_trees ± leaves 63 / min_child 50, 800 / colsample 0.5 / lr 0.05 / bagging | no better than defaults | — | no |
+
+Extra trees alone on v3: −0.0016 val, −0.0023 test; the features add the rest. Default is now
+`--features v5` with `extra_trees: True`. Retrained (full validation for early stopping):
+test log loss 0.647/0.615/0.524/0.424/0.372 at 5/10/20/30/40 (v3: 0.652/0.617/0.526/0.427/0.378),
+AUC 0.669/0.719/0.814/0.885/0.913, ECE ≤ 0.028; vs STRATZ on the same matches it is level at 5 and
+better from 10 on (40: 0.390 vs 0.431).
+Leakage tests: dead networth equals a brute-force recount at 5 minutes; trajectory uses cum_max/
+cum_min and backward diffs only; held items come from snapshot m+1 (D21) with a per-side test.
+Item coverage is low (Cheese/Rapier ever held in ~2% of matches, Gem ~10%).
+
+## D23 — Benchmarks: two-level normal-normal shrinkage toward the winners' average (2026-12-17)
+My 23 games spread over 14 heroes and all five positions (1–2 games per hero), so raw per-hero
+averages are mostly noise. Model, in peer z-units: game z ~ N(θ, σ²); my position-group habit
+θ_role ~ N(0, τ²_role); my hero value θ_hero ~ N(θ_role, τ²_hero). σ² and τ² are estimated by
+method of moments from Crusader players with ≥ 3 games (anonymous players excluded):
+Var(player mean) = τ² + σ²/n. Typical values: τ²_role 0.03–0.47 (wards are the most
+player-specific, lane leads the least), σ² 0.6–1.2. τ²_hero came out ≈ 0 (z is already
+standardised per hero), but item timings and lanes are hero-specific: without a floor, two
+earlier-than-peers Force Staffs on Silencer were reported as "later" because of the support-wide
+habit. Floor τ²_hero = 0.1, and a gap is never reported when my own raw average is on the better
+side. Prior mean 0 = the winners' average, as SPEC asks ("blend towards the peer average"); this
+is conservative: with no evidence there is no gap.
+Not built: "deaths with no ally nearby" (no ally positions without replay playback) and stuns.
+
+## D24 — Patch drift (2026-12-17)
+`scripts/refresh_patch.py --check` asks STRATZ for its patch list (1 call; ids 191 = 7.42 from
+12 Nov, 192 = 7.42a from 18 Nov). Newest id already active → nothing. Same major version
+(7.42b) → id added to the active ids, no retrain (SPEC treats 7.42/7.42a as one patch). New major
+(7.43) → active ids switch to the new patch (data/state/patch.json, read by config at start-up),
+and the refresh runs: sync my games, a new crawl round (every known player re-listed; matches
+skipped only for patch revived; ids still fetched at most once; the kept target counts the active
+patch only), rebuild, inventories, retrain. Models record their `patch_ids`; the page warns while
+the model's patch differs from the active one. A pid lock prevents two refreshes.
+
+## D25 — Post-match job (2026-12-17)
+`scripts/post_match.py`, hourly via launchd (`scripts/launchd/install_postmatch.sh`, which also
+retires the separate auto_parse agent): auto_parse → sync my games → rebuild tables only if new
+raw data → inventories for my new games → patch check → `data/reports/<match_id>.md`. A quiet
+run takes ~13 s and 3 STRATZ calls. sync_me now saves a batch only when it holds a newly parsed
+game (unparsed games are re-checked hourly and used to pile up as identical files).
+Discord: SPEC suggests a DM from my own bot; a bot needs a token, gateway login and my user id.
+A webhook to a private channel gives the same notification with one secret
+(`DISCORD_WEBHOOK_URL` in .env, never logged) and no running bot, so that's what is built. It is
+off unless the variable is set.
+Sub-steps run with `sys.executable`, not `uv run`: launchd's PATH has no uv (first run failed).
+
+## D26 — Second-seed crawl: the sample is regional, the model transfers (2026-12-17)
+SPEC 5 asks to check the crawl (seeded from my games) against a separately seeded one.
+Seeds: 200 Crusader All Draft matches from the OpenDota explorer, 40 from each of 5 match_id
+windows over the patch (filtering on start_time timed out). Players known to the main crawl
+were excluded; own state/raw/tables under data/seed2/; STRATZ calls recorded in both call
+histories so the two crawls together stay under 90% of every limit. Result: 1,508 kept, 0 shared.
+Differences: region (main 89% SEA, region 5; total variation 0.94), lobby (main 40% ranked vs
+97%: OpenDota's public sample is mostly ranked), kills (+0.5 to +0.6 SMD, more fighting outside
+SEA); duration, rank, Radiant win rate, networth leads within 0.17 SMD; hero pick rates
+correlate 0.89. The v5 model on these unseen matches: log loss 0.643/0.607/0.524/0.427/0.399 at
+5/10/20/30/40 vs 0.647/0.615/0.524/0.424/0.372 on its own test block. No retraining on mixed
+regions: the coach is for my server, and the model already transfers. README states the bias.
+
+## D27 — Early key moments need a 15-point swing (2026-12-18)
+My review of 10 games (30 moments): 23 useful (77%, Wilson 95% CI 59–88%). Team fights 19/20,
+pick-offs 4/9. By time: minute ≤ 10 1/6 useful, later 22/24. The early misses were small
+pick-offs (11–14 points) and a 9-point swing at minute 1 with no event at all: the model moving
+from its draft-only estimate onto the first minute of data. Rule: at minute ≤ 10 a swing must be
+≥ 15 points (≥ 5 later); a skipped early swing is replaced by the next-largest later one.
+On the reviewed games: the 5 early misses go, all 23 useful moments stay (the one useful early
+moment was larger than 15 points), and 5 later, unreviewed moments take their place: 23/25 of
+the reviewed moments still shown are useful (92%). The threshold was chosen after looking at
+these verdicts, so 92% is optimistic. The honest test is the 10 games not yet reviewed and
+the 5 replacement moments.

@@ -21,12 +21,39 @@
 - **Minute m**: game clock 60·m s (horn = 0). Per-minute rows hold the **state at minute m**.
 - **Event at s counts from minute ⌈s/60⌉**: a kill at 61 s first appears in minute 2's features.
 
-## Roles (planned, checkpoint 3)
-- **Position**: STRATZ `position` (POSITION_1..5). Support = 4/5, offlane = 3. If missing/UNKNOWN,
-  fall back to hero + last-hit heuristic and flag `position_inferred = true`.
+## Roles
+- **Position**: STRATZ `position` (POSITION_1..5) when present. Otherwise (OpenDota fallback
+  games) estimated per team: the 3 heroes with most last hits at 10:00 are cores (safe lane → 1,
+  mid → 2, off lane → 3), the other 2 supports (off lane → 4, safe lane → 5); flagged
+  `pos_estimated`. Agrees with STRATZ on 96.2% of 30,000 player-games (`src/dotawise/roles.py`).
+- **Role group**: carry = 1, mid = 2, offlane = 3, support = 4 and 5. Coaching (weekly habits)
+  covers support and offlane (SPEC 3); per-game benchmarks are shown for every role.
+- **Lane opponent**: the enemy you lane against: 1 ↔ 3, 2 ↔ 2, 4 ↔ 5.
 
 ## Key moments (checkpoint 2)
 - **Swing**: change in my team's win probability between consecutive minutes.
-- **Key moment**: one of the 3 largest |swings| in a game of at least 5 points, at least 3 minutes
-  apart (a quiet game can have fewer than 3), annotated with
+- **Key moment**: one of the 3 largest |swings| in a game of at least 5 points (at least 15
+  points at minute 10 or earlier; DECISIONS D27), at least 3 minutes apart (a quiet game can have
+  fewer than 3), annotated with
   events in the surrounding window. Never called a "mistake": a swing can come from any player.
+
+## Benchmarks (checkpoint 3)
+- **Peer group**: Crusader matches (average rank 31–35) that pass the match filters, current
+  patch, players who **won**, on the same hero and position. Fewer than 30 such games → all heroes
+  in that position (flagged). My own games are never peers.
+- **Metrics** (whole-game, post-match only; never model inputs): observer wards by 10:00 and
+  20:00, sentries by 10:00, first observer ward (capped at 20 min), deaths before 10:00 and 20:00,
+  kill participation ((kills + assists) / team kills), last hits at 10:00, last-hit and XP lead
+  over the lane opponent at 10:00, key-item timing.
+- **Key item**: per hero and position, the big item (≥ 1,000 gold, not a recipe) bought by the
+  largest share of winners, if at least 40% buy it. Timing = first purchase; games without it
+  are left out of that metric.
+- **z-score**: (my value − peer mean) / peer SD (SD floored at 0.25), so 0 = typical winner.
+- **Estimate**: my z after two-level Bayesian shrinkage (DECISIONS D23), shown back in the
+  metric's units with a 90% range.
+- **Biggest gap**: the metric with the largest shrunk gap on the worse side, shown only if the
+  probability of being behind is ≥ 80% **and** my own raw average is also behind. Otherwise
+  "no clear gap yet".
+- **Habit score** (weekly chart): mean direction-adjusted z of my games that week (up = better).
+- **Key-moment review**: each moment marked useful / not useful on the page; hit rate = useful /
+  reviewed (latest verdict per moment), stored in data/reviews/key_moments.csv.

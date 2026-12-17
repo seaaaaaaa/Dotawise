@@ -59,3 +59,15 @@ def test_unknown_matches_are_null_not_zero():
     assert out.filter(pl.col("match_id") == 2)["rad_aegis"].is_null().all()
     assert out.filter((pl.col("match_id") == 1) & (pl.col("minute") == 1))["rad_aegis"][0] == 1
     assert out.filter((pl.col("match_id") == 1) & (pl.col("minute") == 1))["aegis_diff"][0] == 1
+
+
+def test_held_items_counted_per_side():
+    m = match(n_snaps=6)
+    m["players"][1]["stats"]["inventoryReport"][3] = snap(33)  # Radiant Cheese at minute 2
+    m["players"][6]["stats"]["inventoryReport"][3] = snap(133, 30)  # Dire Rapier + Gem
+    rows = {r["minute"]: r for r in match_rows(m)}
+    assert rows[2]["rad_cheese"] == 1 and rows[2]["dire_rapier"] == 1 and rows[2]["dire_gem"] == 1
+    assert rows[1]["rad_cheese"] == 0 and rows[3]["dire_rapier"] == 0
+    f = add_roshan_features(pl.DataFrame({"match_id": [1], "minute": [2]}), aegis_table([m]))
+    r = f.row(0, named=True)
+    assert r["cheese_diff"] == 1 and r["rapier_diff"] == -1 and r["gem_diff"] == -1

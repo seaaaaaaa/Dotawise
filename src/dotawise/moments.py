@@ -44,14 +44,26 @@ def my_team_curve(p_radiant: np.ndarray, my_is_radiant: bool) -> np.ndarray:
 
 
 MIN_SWING = 0.05  # 5 points; smaller one-minute moves are noise, not moments (DEFINITIONS)
+# Early game (minute <= EARLY_MINUTES) needs a bigger swing (DECISIONS D27): in the 10-game
+# review 5 of 6 early moments were "not useful" (small pick-offs, and the model moving off its
+# draft-only estimate at minute 1), against 22 of 24 useful later.
+EARLY_MINUTES = 10
+EARLY_MIN_SWING = 0.15
 
 
 def find_swings(
-    p: np.ndarray, k: int = 3, min_gap: int = 3, min_swing: float = MIN_SWING
+    p: np.ndarray,
+    k: int = 3,
+    min_gap: int = 3,
+    min_swing: float = MIN_SWING,
+    early_minutes: int = EARLY_MINUTES,
+    early_min_swing: float = EARLY_MIN_SWING,
 ) -> list[int]:
     """Minutes t (>= 1) with the largest |p[t] - p[t-1]|, at least `min_gap` minutes apart.
 
-    Only moves of at least `min_swing` count, so a quiet game can have fewer than k moments.
+    Only moves of at least `min_swing` count (`early_min_swing` up to minute `early_minutes`),
+    so a quiet game can have fewer than k moments. An early swing that falls short is skipped
+    and the next-largest later swing takes its place.
     """
     if len(p) < 2:
         return []
@@ -62,6 +74,8 @@ def find_swings(
         if d[i] < min_swing - 1e-9:
             break
         t = int(i) + 1
+        if t <= early_minutes and d[i] < early_min_swing - 1e-9:
+            continue
         if all(abs(t - c) >= min_gap for c in chosen):
             chosen.append(t)
         if len(chosen) == k:

@@ -2,6 +2,7 @@
 
     uv run python scripts/enrich.py inventory              # all kept matches, mine first
     uv run python scripts/enrich.py inventory --max-calls 5
+    uv run python scripts/enrich.py inventory --mine-only  # post-match job
 
 Order: my games first, then every other kept match in a fixed random order, so a partial run is
 a uniform sample across time.
@@ -28,6 +29,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("name", choices=sorted(FRAGMENTS))
     ap.add_argument("--max-calls", type=int, default=None)
+    ap.add_argument("--mine-only", action="store_true", help="only my games (post-match job)")
     args = ap.parse_args()
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
@@ -44,7 +46,7 @@ def main() -> None:
     mine = m.filter(pl.col("is_mine"))["match_id"].to_list()
     rest = m.filter(~pl.col("is_mine"))["match_id"].to_numpy().copy()
     np.random.default_rng(0).shuffle(rest)
-    candidates = [*mine, *rest.tolist()]
+    candidates = mine if args.mine_only else [*mine, *rest.tolist()]
 
     con = connect()
     log.info(

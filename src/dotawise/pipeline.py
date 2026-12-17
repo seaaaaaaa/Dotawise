@@ -12,16 +12,25 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from .config import MODELS_DIR, TABLES_DIR
-from .draft import DRAFT_FEATURES, PAIR_FEATURES, DraftStats, out_of_fold
+from .config import MODELS_DIR, PATCH_IDS, TABLES_DIR
+from .draft import (
+    DRAFT_FEATURES,
+    DRAFT_T_FEATURES,
+    PAIR_FEATURES,
+    DraftStats,
+    draft_wr_at_minute,
+    out_of_fold,
+)
 from .features import (
     BASE_FEATURES,
     BUILDING_FEATURES,
+    DEAD_NW_FEATURES,
     STATE_FEATURES,
+    TRAJ_FEATURES,
     build_features,
     hero_columns,
 )
-from .roshan import ROSHAN_FEATURES, add_roshan_features
+from .roshan import INVENTORY_FEATURES, ROSHAN_FEATURES, add_roshan_features
 from .winprob import (
     BUCKETS,
     Baseline,
@@ -72,11 +81,40 @@ def feature_list(feature_set: str) -> list[str]:
         "v3_norank": v3_nr,
         "v3": [*v3_nr, *RANK_FEATURES],
         "v4": [*v3_nr, *ROSHAN_FEATURES],  # + Aegis held / Roshan kills (D21)
+        # D22 candidates, each added to v3 alone, then together.
+        "v5_inv": [*v3_nr, *INVENTORY_FEATURES],
+        "v5_deadnw": [*v3_nr, *DEAD_NW_FEATURES],
+        "v5_traj": [*v3_nr, *TRAJ_FEATURES],
+        "v5_draftt": [*v3_nr, *DRAFT_T_FEATURES],
+        # D22 default: lead trajectory + held Cheese/Rapier/Gem + dead-hero networth.
+        "v5": [*v3_nr, *TRAJ_FEATURES, *INVENTORY_FEATURES, *DEAD_NW_FEATURES],
+        "v5_all": [
+            *v3_nr,
+            *INVENTORY_FEATURES,
+            *DEAD_NW_FEATURES,
+            *TRAJ_FEATURES,
+            *DRAFT_T_FEATURES,
+        ],
     }
     return sets[feature_set]
 
 
-FEATURE_SETS = ("base", "state", "full", "pairs", "buildings", "v3_norank", "v3", "v4")
+FEATURE_SETS = (
+    "base",
+    "state",
+    "full",
+    "pairs",
+    "buildings",
+    "v3_norank",
+    "v3",
+    "v4",
+    "v5",
+    "v5_inv",
+    "v5_deadnw",
+    "v5_traj",
+    "v5_draftt",
+    "v5_all",
+)
 
 
 def features_for(
@@ -101,6 +139,7 @@ def features_for(
     f = f.join(y, on="match_id", how="left")
     if draft is not None:
         f = f.join(draft, on="match_id", how="left")
+    f = draft_wr_at_minute(f)
     rank = t["matches"].select("match_id", pl.col("rank").cast(pl.Float64).alias("match_rank"))
     f = f.join(rank, on="match_id", how="left")
     a = t.get("aegis_minute")
@@ -154,7 +193,7 @@ def prepare(
     feats = feature_list(feature_set)
     draft_stats: DraftStats | None = None
     draft_frame: pl.DataFrame | None = None
-    if any(c in feats for c in DRAFT_FEATURES):
+    if any(c in feats for c in DRAFT_FEATURES + DRAFT_T_FEATURES):
         train_m = m.filter(
             pl.col("match_id").is_in(pl.Series(split.train, dtype=pl.Int64).implode())
         )
@@ -190,7 +229,7 @@ def train(
     heroes: bool = False,
     out_root: Path = MODELS_DIR,
     n_boot: int = 500,
-    feature_set: str = "v3_norank",
+    feature_set: str = "v5",
     weighted: bool = False,
     save_model: bool = True,
     draft_patch: str = "all",
@@ -245,6 +284,7 @@ def train(
         "features": feats,
         "heroes": heroes,
         "feature_set": feature_set,
+        "patch_ids": list(PATCH_IDS),  # the page warns when the active patch differs (D24)
         "weighted": weighted,
         "draft_patch": draft_patch,
         "params": gbm.params,

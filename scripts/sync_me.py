@@ -16,7 +16,14 @@ import os
 import sys
 import time
 
-from dotawise.config import DETAIL_BATCH, MY_ACCOUNT_ID, OPENDOTA_RAW, PATCH_IDS, STRATZ_RAW
+from dotawise.config import (
+    DETAIL_BATCH,
+    MY_ACCOUNT_ID,
+    OPENDOTA_RAW,
+    PATCH_IDS,
+    PATCH_START_TS,
+    STRATZ_RAW,
+)
 from dotawise.opendota import OpenDota, is_parsed
 
 log = logging.getLogger("sync_me")
@@ -58,8 +65,18 @@ def stratz_sync() -> tuple[set[int], set[int], dict[int, int]]:
     for k in range(0, len(todo), DETAIL_BATCH):
         batch = todo[k : k + DETAIL_BATCH]
         details = c.match_details(batch)
-        with gzip.open(out / f"mine_{int(time.time() * 1000)}_{batch[0]}.json.gz", "wt") as fh:
-            json.dump({"fetched_at": time.time(), "matches": list(details.values())}, fh)
+
+        def parsed(m: dict | None) -> bool:
+            return bool(
+                m and m.get("parsedDateTime") and (m.get("players") or [{}])[0].get("stats")
+            )
+
+        # Save only batches with newly parsed games: unparsed ones are re-checked every hour
+        # and would otherwise pile up as identical files (and force a table rebuild).
+        if any(parsed(m) for m in details.values()):
+            fname = out / f"mine_{int(time.time() * 1000)}_{batch[0]}.json.gz"
+            with gzip.open(fname, "wt") as fh:
+                json.dump({"fetched_at": time.time(), "matches": list(details.values())}, fh)
         for i, m in details.items():
             if m:
                 version[i] = m.get("gameVersionId")
@@ -76,8 +93,8 @@ def stratz_sync() -> tuple[set[int], set[int], dict[int, int]]:
 
 
 def opendota_my_ids() -> set[int]:
-    """My match ids since 7.42 started (2026-11-18), from OpenDota's player listing."""
-    start_742 = 1795478400  # 2026-11-18 00:00 UTC
+    """My match ids since the active patch started, from OpenDota's player listing."""
+    start_742 = PATCH_START_TS
     days = int((time.time() - start_742) / 86400) + 1
     ms = OpenDota().request(
         "GET",

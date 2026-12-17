@@ -6,16 +6,28 @@ from dotawise.moments import describe, find_swings, key_moments, my_team_curve
 
 def test_find_swings_largest_and_spaced():
     p = np.array([0.5, 0.5, 0.52, 0.30, 0.28, 0.27, 0.45, 0.47, 0.48, 0.80, 0.81])
-    assert find_swings(p, k=3) == [3, 6, 9]
+    assert find_swings(p, k=3, early_minutes=0) == [3, 6, 9]
     # Adjacent big swings: the second-largest within 3 minutes is skipped.
     q = np.array([0.5, 0.2, 0.6, 0.6, 0.6, 0.7])
-    assert find_swings(q, k=2, min_gap=3) == [2, 5]
+    assert find_swings(q, k=2, min_gap=3, early_minutes=0) == [2, 5]
     assert find_swings(np.array([0.5])) == []
+
+
+def test_early_swings_need_15_points_and_are_replaced_by_later_ones():
+    p = np.full(30, 0.5)
+    p[3:] -= 0.12  # 12-point drop at minute 3: too small that early
+    p[8:] += 0.20  # 20-point rise at minute 8: big enough
+    p[11:] -= 0.11  # 11-point drop at minute 11: counts (after minute 10)
+    p[20:] += 0.06  # 6-point rise at minute 20: counts
+    assert find_swings(p, k=3) == [8, 11, 20]
+    p[10:] += 0.14  # 14 points exactly at minute 10 is still "early"
+    assert 10 not in find_swings(p, k=3)
+    assert find_swings(p, k=3, early_minutes=0)[:2] == [3, 8]  # the old rule
 
 
 def test_find_swings_ignores_small_moves():
     p = np.array([0.50, 0.51, 0.49, 0.50, 0.60, 0.61, 0.60, 0.62])
-    assert find_swings(p, k=3) == [4]  # only the 10-point move counts
+    assert find_swings(p, k=3, early_minutes=0) == [4]  # only the 10-point move counts
     assert find_swings(np.full(20, 0.5) + np.arange(20) * 0.01) == []
 
 

@@ -8,10 +8,13 @@ import plotly.graph_objects as go
 import polars as pl
 import streamlit as st
 
+from dotawise.benchmarks import Benchmarks, biggest_gap, describe_gap
 from dotawise.config import MY_ACCOUNT_ID, TABLES_DIR
 from dotawise.moments import key_moments, my_team_curve
 from dotawise.normalize import constants
+from dotawise.patch import model_warning
 from dotawise.pipeline import latest_model_dir, load_tables, score_matches
+from dotawise.progress import load_reviews, review_summary, save_review, top_habit_gaps, weekly
 from dotawise.winprob import load
 
 st.set_page_config(page_title="Dotawise", layout="wide")
@@ -32,6 +35,13 @@ def get_model(name: str | None):
 def get_tables(stamp: float) -> dict[str, pl.DataFrame]:
     """Cached per tables modification time, so a rebuild is picked up on refresh."""
     return load_tables()
+
+
+@st.cache_resource
+def get_bench(stamp: float) -> tuple[Benchmarks, pl.DataFrame]:
+    t = get_tables(stamp)
+    b = Benchmarks().fit(t)
+    return b, b.my_games(t, MY_ACCOUNT_ID)
 
 
 def _model_name() -> str | None:
@@ -74,6 +84,8 @@ def label(r: dict) -> str:
 model, meta = get_model(_model_name())
 t = get_tables(_tables_stamp())
 st.title("Dotawise")
+if (warn := model_warning(meta)) is not None:
+    st.warning(warn)
 if model is None:
     st.warning("No trained model yet. Run `uv run python scripts/train_winprob.py`.")
     st.stop()
@@ -143,17 +155,103 @@ st.plotly_chart(fig, use_container_width=True)
 
 st.markdown("#### Key moments")
 st.caption(
-    "Up to three of the biggest swings in win chance (5 points or more in a minute). They show "
-    "where the game turned, not who caused it — any of the ten players can move the curve."
+    "Up to three of the biggest swings in win chance in a single minute: 5 points or more, or 15 "
+    "or more in the first 10 minutes, when small skirmishes move the curve without deciding much. "
+    "They show where the game turned, not who caused it — any of the ten players can move it."
 )
 if not moments:
-    st.info("No swing of 5 points or more in a single minute: the game moved gradually.")
+    st.info("No single-minute swing big enough to count: the game moved gradually.")
+reviews = load_reviews()
 cols = st.columns(max(1, len(moments)))
 for i, (col, km) in enumerate(zip(cols, moments, strict=False), 1):
     with col:
         st.markdown(f"**{i}. {km.headline()}**")
         for n in km.notes:
             st.markdown(f"- {n}")
+        done = reviews.filter((pl.col("match_id") == mid) & (pl.col("minute") == km.minute))
+        verdict = None if done.height == 0 else bool(done["useful"][0])
+        pick = st.segmented_control(
+            "Was this moment useful?",
+            ["Useful", "Not useful"],
+            default=None if verdict is None else ("Useful" if verdict else "Not useful"),
+            key=f"r{mid}_{km.minute}",
+        )
+        if pick is not None and (verdict is None or (pick == "Useful") != verdict):
+            save_review(mid, km.minute, pick == "Useful")
+            st.rerun()
+rs = review_summary()
+if rs["moments"]:
+    st.caption(
+        f"Your review so far: {rs['useful']} of {rs['moments']} key moments marked useful "
+        f"({rs['hit_rate']:.0%}) across {rs['games']} games. Target: 20 games."
+    )
+
+# ---------------------------------------------------------------- benchmarks
+bench, mine = get_bench(_tables_stamp())
+hero_name = constants()["hero_dname"]
+mrow = mine.filter(pl.col("match_id") == mid)
+st.markdown("#### Compared with winning Crusader players")
+if mrow.height == 0 or mrow["role_group"][0] is None:
+    st.info("No benchmark for this game (position unknown).")
+else:
+    role = mrow["role_group"][0]
+    hid = int(g["hero_id"])
+    n_hero = mine.filter((pl.col("hero_id") == hid) & (pl.col("role_group") == role))[
+        "match_id"
+    ].n_unique()
+    gaps = bench.gaps(mine, role, hid)
+    top = biggest_gap(gaps)
+    st.caption(
+        f"{g['hero']} as {role}{' (position estimated)' if mrow['pos_estimated'][0] else ''}: "
+        f"{n_hero} game{'s' * (n_hero != 1)} this patch. With few games your numbers are pulled "
+        "towards the winners' average (and towards your habits on other heroes in this role), "
+        "so a gap only shows once your games support it."
+    )
+    if top:
+        st.markdown(f"**Biggest gap:** {describe_gap(top, role, g['hero'])}")
+    else:
+        st.markdown(
+            "**No clear gap yet** — nothing is behind the winners' average with 80% confidence."
+        )
+    show = gaps.filter(pl.col("est").is_not_null()).select(
+        (pl.col("label").str.slice(0, 1).str.to_uppercase() + pl.col("label").str.slice(1)).alias(
+            "Measure"
+        ),
+        pl.col("my_raw").round(1).alias("Your average"),
+        pl.col("est").round(1).alias("Estimate"),
+        pl.format("{} to {}", pl.col("lo").round(1), pl.col("hi").round(1)).alias("90% range"),
+        pl.col("peer").round(1).alias("Winning Crusader avg"),
+        (100 * pl.col("p_behind")).round(0).cast(pl.Int64).alias("Chance you're behind (%)"),
+    )
+    st.dataframe(show, hide_index=True, use_container_width=True)
+
+# ---------------------------------------------------------------- weekly progress
+st.markdown("#### Weekly habits")
+habits = top_habit_gaps(bench, mine)
+wk = weekly(mine, habits)
+if wk.height:
+    fig2 = go.Figure()
+    for c in [c for c in wk.columns if ": " in c]:
+        fig2.add_trace(go.Scatter(x=wk["week"], y=wk[c], mode="lines+markers", name=c))
+    fig2.add_hline(y=0, line_dash="dot", line_color="gray", annotation_text="winning Crusader avg")
+    fig2.add_trace(
+        go.Bar(x=wk["week"], y=wk["win_rate"], name="Win rate (%)", yaxis="y2", opacity=0.25)
+    )
+    fig2.update_layout(
+        yaxis={"title": "Habit score (0 = winners' avg, up = better)", "range": [-3, 3]},
+        yaxis2={"title": "Win rate (%)", "overlaying": "y", "side": "right", "range": [0, 100]},
+        height=360,
+        margin={"t": 20, "b": 40},
+        legend={"orientation": "h"},
+    )
+    st.plotly_chart(fig2, use_container_width=True)
+    st.caption(
+        "Your three biggest support/offlane habit gaps, week by week, in units of the spread "
+        "among winning Crusader players on the same hero and position. This tracks habits; it "
+        "doesn't show that changing them caused any change in results. Games per week: "
+        + ", ".join(f"{r['week']:%d %b} {r['games']}" for r in wk.iter_rows(named=True))
+        + "."
+    )
 
 with st.expander("About the model"):
     n = meta["n_matches"]
@@ -162,7 +260,8 @@ with st.expander("About the model"):
         f"on {n['val']:,}, tested on the {n['test']:,} most recent. Your games are never used "
         "for training."
     )
-    if meta.get("feature_set") in ("full", "pairs", "buildings", "v3_norank", "v3"):
+    fs = meta.get("feature_set")
+    if fs in ("full", "pairs", "buildings", "v3_norank", "v3", "v5"):
         st.write(
             "At each minute it sees only what has happened so far: networth and XP leads and "
             "their recent trend, kills, towers and barracks lost, heroes currently dead, the "
@@ -172,7 +271,13 @@ with st.expander("About the model"):
             + (
                 " It also weighs hero pairings: allies that do better together, and heroes that "
                 "beat specific opponents, beyond what their own win rates predict."
-                if meta.get("feature_set") == "pairs"
+                if fs == "pairs"
+                else ""
+            )
+            + (
+                " It also tracks the biggest lead each side has had, how much networth is "
+                "currently dead, and who carries Cheese, Divine Rapier or Gem."
+                if fs == "v5"
                 else ""
             )
         )

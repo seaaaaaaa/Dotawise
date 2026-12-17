@@ -21,8 +21,25 @@ LOG_DIR = DATA_DIR / "logs"
 
 MY_ACCOUNT_ID = int(os.environ.get("DOTAWISE_ACCOUNT_ID", "1224782741"))
 
-# Patch 7.42 / 7.42a on STRATZ (SPEC §2).
-PATCH_IDS: tuple[int, ...] = (191, 192)
+# Patch 7.42 / 7.42a on STRATZ (SPEC §2). After a new major patch the refresh job
+# (scripts/refresh_patch.py) writes the active ids to data/state/patch.json (DECISIONS D24).
+STATE_DIR = DATA_DIR / "state"
+PATCH_STATE = STATE_DIR / "patch.json"
+DEFAULT_PATCH_IDS: tuple[int, ...] = (191, 192)
+DEFAULT_PATCH_START_TS = 1795478400  # 2026-11-18 00:00 UTC, 7.42a (SPEC §2)
+
+
+def _patch_state() -> dict:
+    import json
+
+    try:
+        return json.loads(PATCH_STATE.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+PATCH_IDS: tuple[int, ...] = tuple(_patch_state().get("patch_ids") or DEFAULT_PATCH_IDS)
+PATCH_START_TS: int = int(_patch_state().get("patch_start_ts") or DEFAULT_PATCH_START_TS)
 
 # STRATZ token limits (SPEC §2) and the 90% ceiling we stay under (non-negotiable).
 STRATZ_LIMITS: dict[str, tuple[float, int]] = {

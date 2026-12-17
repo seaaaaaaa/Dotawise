@@ -51,6 +51,11 @@ MONOTONE = {
     "rad_rosh": 1,
     "dire_rosh": -1,
     "rosh_diff": 1,
+    "dead_nw_diff": -1,
+    "rad_dead_nw": -1,
+    "dire_dead_nw": 1,
+    "draft_wr_t": 1,
+    "cheese_diff": 1,
     "draft_syn": 1,
     "draft_counter": 1,
 }
@@ -128,6 +133,8 @@ class LGBMWinProb:
             "subsample_freq": 1,
             "colsample_bytree": 0.8,
             "reg_lambda": 1.0,
+            # D22: random split thresholds; smoother, better calibrated, -0.002 val log loss.
+            "extra_trees": True,
             "verbose": -1,
             "seed": 42,
             **(params or {}),

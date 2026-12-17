@@ -54,7 +54,16 @@ BUILDING_FEATURES = [
     "rad_rax_lost",
     "dire_rax_lost",
 ]
-ALL_STATE_FEATURES = [*BASE_FEATURES, *STATE_FEATURES, *BUILDING_FEATURES]
+# D22: networth of heroes dead right now, and the shape of the lead so far.
+DEAD_NW_FEATURES = ["rad_dead_nw", "dire_dead_nw", "dead_nw_diff"]
+TRAJ_FEATURES = ["nw_lead_max", "nw_lead_min", "d_nw_1", "d_nw_10", "d_kills_1"]
+ALL_STATE_FEATURES = [
+    *BASE_FEATURES,
+    *STATE_FEATURES,
+    *BUILDING_FEATURES,
+    *DEAD_NW_FEATURES,
+    *TRAJ_FEATURES,
+]
 
 _NPC = pl.col("npc_id")
 BUILDING_KINDS = {
@@ -126,14 +135,13 @@ def _event_counts(
     return out
 
 
-def _dead_counts(events: pl.DataFrame, grid: pl.DataFrame) -> pl.DataFrame:
-    """Heroes dead at game time 60*m per side: deaths with s <= 60m < s + time_dead."""
-    zero = grid.with_columns(pl.lit(0).alias("rad_dead"), pl.lit(0).alias("dire_dead"))
+def _dead_minutes(events: pl.DataFrame) -> pl.DataFrame | None:
+    """One row per (death, minute m) with s <= 60m < s + time_dead: the hero is dead at 60m."""
     if events.height == 0 or "kind" not in events.columns:
-        return zero
+        return None
     d = events.filter(pl.col("kind") == "death")
     if d.height == 0:
-        return zero
+        return None
     td = pl.col("time_dead") if "time_dead" in d.columns else pl.lit(None, dtype=pl.Float64)
     d = d.with_columns(
         pl.coalesce(td.cast(pl.Float64), respawn_estimate_s(pl.col("time_s"))).alias("_td")
@@ -141,19 +149,68 @@ def _dead_counts(events: pl.DataFrame, grid: pl.DataFrame) -> pl.DataFrame:
         ((pl.col("time_s") + 59) // 60).clip(lower_bound=0).cast(pl.Int64).alias("_m0"),
         ((pl.col("time_s") + pl.col("_td")) / 60).ceil().cast(pl.Int64).alias("_m1"),
     )
-    d = (
+    return (
         d.filter(pl.col("_m1") > pl.col("_m0"))
         .with_columns(pl.int_ranges("_m0", "_m1").alias("minute"))
         .explode("minute")
-        .group_by("match_id", "minute")
-        .agg(
-            pl.col("is_radiant").cast(pl.Int32).sum().alias("rad_dead"),
-            (~pl.col("is_radiant")).cast(pl.Int32).sum().alias("dire_dead"),
-        )
+        .select("match_id", "minute", "slot", "is_radiant")
+        .unique(["match_id", "minute", "slot"])
+    )
+
+
+def _dead_counts(events: pl.DataFrame, grid: pl.DataFrame) -> pl.DataFrame:
+    """Heroes dead at game time 60*m per side: deaths with s <= 60m < s + time_dead."""
+    zero = grid.with_columns(pl.lit(0).alias("rad_dead"), pl.lit(0).alias("dire_dead"))
+    d = _dead_minutes(events)
+    if d is None:
+        return zero
+    d = d.group_by("match_id", "minute").agg(
+        pl.col("is_radiant").cast(pl.Int32).sum().alias("rad_dead"),
+        (~pl.col("is_radiant")).cast(pl.Int32).sum().alias("dire_dead"),
     )
     return grid.join(d, on=["match_id", "minute"], how="left").with_columns(
         pl.col("rad_dead").fill_null(0).clip(0, 5),
         pl.col("dire_dead").fill_null(0).clip(0, 5),
+    )
+
+
+def _dead_networth(
+    events: pl.DataFrame, player_minute: pl.DataFrame, grid: pl.DataFrame
+) -> pl.DataFrame:
+    """Networth (row m) of the heroes dead at 60m, per side: a dead carry costs more than a
+    dead support."""
+    zero = grid.with_columns(pl.lit(0.0).alias("rad_dead_nw"), pl.lit(0.0).alias("dire_dead_nw"))
+    d = _dead_minutes(events)
+    if d is None or "slot" not in d.columns:
+        return zero.with_columns(
+            (pl.col("rad_dead_nw") - pl.col("dire_dead_nw")).alias("dead_nw_diff")
+        )
+    d = (
+        d.join(
+            player_minute.select("match_id", "slot", "minute", "networth"),
+            on=["match_id", "slot", "minute"],
+            how="left",
+        )
+        .group_by("match_id", "minute")
+        .agg(
+            pl.when(pl.col("is_radiant"))
+            .then(pl.col("networth"))
+            .otherwise(0)
+            .sum()
+            .cast(pl.Float64)
+            .alias("rad_dead_nw"),
+            pl.when(~pl.col("is_radiant"))
+            .then(pl.col("networth"))
+            .otherwise(0)
+            .sum()
+            .cast(pl.Float64)
+            .alias("dire_dead_nw"),
+        )
+    )
+    return (
+        grid.join(d, on=["match_id", "minute"], how="left")
+        .with_columns(pl.col("rad_dead_nw").fill_null(0.0), pl.col("dire_dead_nw").fill_null(0.0))
+        .with_columns((pl.col("rad_dead_nw") - pl.col("dire_dead_nw")).alias("dead_nw_diff"))
     )
 
 
@@ -270,13 +327,23 @@ def build_features(
             ),
         ]
     df = df.with_columns(lagged)
+    df = df.with_columns(
+        pl.col("nw_lead").cum_max().over("match_id").alias("nw_lead_max"),
+        pl.col("nw_lead").cum_min().over("match_id").alias("nw_lead_min"),
+        (pl.col("nw_lead") - pl.col("nw_lead").shift(1).over("match_id")).alias("d_nw_1"),
+        (pl.col("nw_lead") - pl.col("nw_lead").shift(10).over("match_id")).alias("d_nw_10"),
+        (pl.col("kill_diff") - pl.col("kill_diff").shift(1).over("match_id")).alias("d_kills_1"),
+    )
     grid = df.select("match_id", "minute")
     towers = _event_counts(events, "tower_lost", "rad_towers_lost", "dire_towers_lost", grid)
     df = df.join(towers, on=["match_id", "minute"], how="left")
     cols = ["match_id", *BASE_FEATURES]
     if players is not None:
         df = _state_features(df, player_minute, events, players)
-        cols += STATE_FEATURES + BUILDING_FEATURES
+        df = df.join(
+            _dead_networth(events, player_minute, grid), on=["match_id", "minute"], how="left"
+        )
+        cols += STATE_FEATURES + BUILDING_FEATURES + DEAD_NW_FEATURES + TRAJ_FEATURES
     if with_heroes and players is not None:
         hero = players.select(
             "match_id",

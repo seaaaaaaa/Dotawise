@@ -30,6 +30,10 @@ import polars as pl
 
 DRAFT_FEATURES = ["draft_wr", "draft_late"]
 PAIR_FEATURES = ["draft_syn", "draft_counter"]
+# D22: hero win rate among games that reached minute T, for T in REACH; the row at minute t uses
+# the largest T <= t (the game has lasted at least t, which is known at t).
+REACH = (0, 10, 20, 30, 40, 50)
+DRAFT_T_FEATURES = ["draft_wr_t"]
 LONG_GAME_S = 40 * 60
 
 _PAIR_SCHEMA = {"a": pl.Int64, "b": pl.Int64, "v": pl.Float64}
@@ -66,6 +70,7 @@ class DraftStats:
     k_pair: float = 20.0
     wr: dict[int, float] = field(default_factory=dict)
     late: dict[int, float] = field(default_factory=dict)
+    wr_reach: dict[int, dict[int, float]] = field(default_factory=dict)  # T -> hero -> rate
     syn: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=_PAIR_SCHEMA))
     ctr: pl.DataFrame = field(default_factory=lambda: pl.DataFrame(schema=_PAIR_SCHEMA))
     n_matches: int = 0
@@ -91,6 +96,18 @@ class DraftStats:
         self.wr = dict(zip(g["hero_id"].to_list(), g["wr"].to_list(), strict=True))
         self.late = dict(zip(g["hero_id"].to_list(), g["late"].to_list(), strict=True))
         self.n_matches = matches.height
+        # Win rate given the game reached minute T, shrunk toward the hero's overall rate.
+        self.wr_reach = {}
+        for T in REACH:
+            gt = (
+                p.filter(pl.col("duration_s") > 60 * T)
+                .group_by("hero_id")
+                .agg(pl.len().alias("n"), pl.col("won").cast(pl.Float64).sum().alias("w"))
+            )
+            self.wr_reach[T] = {
+                h: (w + k * self.wr.get(h, 0.5)) / (n + k)
+                for h, n, w in gt.select("hero_id", "n", "w").iter_rows()
+            }
         self._fit_pairs(p.select("match_id", "hero_id", "is_radiant", "won"))
         return self
 
@@ -139,8 +156,18 @@ class DraftStats:
         d = players.select("match_id").with_columns(
             pl.Series("_wr", sign * logit), pl.Series("_late", sign * late)
         )
+        reach_cols = {}
+        heroes = players["hero_id"].to_list()
+        for T in REACH:
+            r = np.array(
+                [self.wr_reach.get(T, {}).get(h, self.wr.get(h, 0.5)) for h in heroes], dtype=float
+            )
+            reach_cols[f"_r{T}"] = sign * np.log(r / (1 - r))
+        d = d.with_columns([pl.Series(k, v) for k, v in reach_cols.items()])
         out = d.group_by("match_id").agg(
-            pl.col("_wr").sum().alias("draft_wr"), pl.col("_late").sum().alias("draft_late")
+            pl.col("_wr").sum().alias("draft_wr"),
+            pl.col("_late").sum().alias("draft_late"),
+            *[pl.col(f"_r{T}").sum().alias(f"draft_wr_r{T}") for T in REACH],
         )
         p = players.select("match_id", "hero_id", "is_radiant")
         syn = (
@@ -191,3 +218,13 @@ def out_of_fold(
         st = DraftStats(k=k).fit(fit_p, fit_m)
         parts.append(st.transform(players.filter(pl.col("match_id").is_in(out_ids.implode()))))
     return pl.concat(parts)
+
+
+def draft_wr_at_minute(f: pl.DataFrame) -> pl.DataFrame:
+    """Add draft_wr_t: the reach-T draft score for the largest T in REACH with T <= minute."""
+    if f"draft_wr_r{REACH[0]}" not in f.columns:
+        return f.with_columns(pl.lit(None, dtype=pl.Float64).alias("draft_wr_t"))
+    expr = pl.col(f"draft_wr_r{REACH[0]}")
+    for T in REACH[1:]:
+        expr = pl.when(pl.col("minute") >= T).then(pl.col(f"draft_wr_r{T}")).otherwise(expr)
+    return f.with_columns(expr.alias("draft_wr_t"))

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from .config import DETAIL_BATCH, LIST_BATCH, STATE_DB, STRATZ_RAW
+from .config import DETAIL_BATCH, LIST_BATCH, PATCH_IDS, STATE_DB, STRATZ_RAW
 from .filters import detail_reason, is_crusader, listing_reason
 from .stratz import ComplexityError
 
@@ -127,12 +127,18 @@ class CrawlStats:
     calls_total: int
 
 
-def stats(con: sqlite3.Connection) -> CrawlStats:
+def stats(con: sqlite3.Connection, patch_ids: Sequence[int] = PATCH_IDS) -> CrawlStats:
+    """Counts; `kept` covers the active patch only, so a new-patch round has its own target."""
     by_status = dict(con.execute("SELECT status, COUNT(*) FROM matches GROUP BY status").fetchall())
+    marks = ",".join("?" * len(patch_ids))
+    kept = con.execute(
+        f"SELECT COUNT(*) FROM matches WHERE status='kept' AND game_version_id IN ({marks})",
+        tuple(patch_ids),
+    ).fetchone()[0]
     p = dict(con.execute("SELECT status, COUNT(*) FROM players GROUP BY status").fetchall())
     calls = con.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
     return CrawlStats(
-        kept=by_status.get("kept", 0),
+        kept=kept,
         pending=by_status.get("pending", 0),
         rejected=by_status.get("rejected", 0),
         skipped=by_status.get("skipped", 0),
@@ -140,6 +146,28 @@ def stats(con: sqlite3.Connection) -> CrawlStats:
         listed_players=p.get("listed", 0),
         calls_total=calls,
     )
+
+
+def start_new_round(con: sqlite3.Connection, patch_ids: Sequence[int]) -> tuple[int, int]:
+    """New patch: list every known player again, and revive matches skipped only for patch.
+
+    Returns (players re-queued, matches revived). Deduplication is unchanged: a match id is
+    still fetched at most once.
+    """
+    players = con.execute("UPDATE players SET status='queued' WHERE status='listed'").rowcount
+    marks = ",".join("?" * len(patch_ids))
+    revived = con.execute(
+        f"UPDATE matches SET status='pending', reason=NULL "
+        f"WHERE status='skipped' AND reason='patch' AND game_version_id IN ({marks})",
+        tuple(patch_ids),
+    ).rowcount
+    con.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES ('round_patch_ids', ?)",
+        (json.dumps(list(patch_ids)),),
+    )
+    con.execute("DELETE FROM listing_log")  # yield stop rule restarts for the new round
+    con.commit()
+    return players, revived
 
 
 class Crawler:

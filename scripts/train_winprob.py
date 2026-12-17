@@ -17,7 +17,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--heroes", action="store_true")
     ap.add_argument("--n-boot", type=int, default=500)
-    ap.add_argument("--features", choices=FEATURE_SETS, default="v3_norank")
+    ap.add_argument("--features", choices=FEATURE_SETS, default="v5")
     ap.add_argument("--weighted", action="store_true", help="weight rows 1/minutes per match")
     ap.add_argument("--draft-patch", choices=("all", "latest"), default="all")
     args = ap.parse_args()

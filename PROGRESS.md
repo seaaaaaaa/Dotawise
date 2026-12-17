@@ -60,3 +60,33 @@ Roshan (2026-12-17)
 Next
 - Checkpoint 3: Crusader benchmarks with Bayesian shrinkage, post-match job, patch-drift check
   (incl. second-seed crawl comparison), README.
+
+Model v5 (2026-12-17)
+- Default `--features v5` with LightGBM `extra_trees`. Test log loss improved at every minute
+  (minute 40: 0.378 → 0.372); beats STRATZ's own win-rate curve from minute 10 (D22).
+- Selection protocol for model changes: early stop on half of validation, select on the other half.
+
+## Checkpoint 3 — coaching, automation, docs (2026-12-17)
+- Positions: STRATZ position, else lane + last-hit heuristic (96.2% agreement), flagged.
+- Benchmarks vs Crusader winners on the same hero and position (7,016 Crusader matches): wards,
+  first ward, deaths, kill participation, lane leads at 10:00, key-item timing; two-level
+  shrinkage (D23); biggest gap per hero on the page and in reports.
+- Weekly habits chart (support/offlane) with win rate; key-moment review buttons and hit rate.
+- Post-match job `scripts/post_match.py` (D25): quiet run ~13 s; reports in data/reports/.
+  Installed 2026-12-18 as launchd agent com.dotawise.postmatch (hourly); the separate
+  auto_parse agent is retired. Sub-steps run with the job's own interpreter (launchd has no uv
+  on PATH).
+- Patch drift (D24): live check works (7.42a, id 192, nothing to do); refresh pipeline tested
+  by unit tests (letter vs major patch, new crawl round).
+- README written. Second-seed bias check (D26): main sample is 89% SEA; model log loss on 1,508
+  unseen worldwide matches is within 0.01 of its own test block except minute 40 (0.399 vs 0.372).
+- Open: the 20-game key-moment review is mine to do on the page.
+
+Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
+- 23 / 30 moments useful = 77% (Wilson 95% CI 59–88%).
+- By kind: team fights 19/20, pick-offs 4/9, no fight 0/1.
+- By time: minute ≤ 10 1/6, later 22/24. Size: median swing 19 pts useful vs 14 not useful.
+- 5 of the 7 "not useful" moments are in the first 10 minutes (minutes 1, 3, 4, 9, 10); the minute-1
+  swing had no event at all, so it comes from the model moving off its pre-game estimate.
+- Change (D27): early swings need 15 points. Reviewed games: 5 misses dropped, 23 useful kept,
+  5 new later moments shown (unreviewed). Next: review the other 10 games for an unbiased rate.

@@ -14,8 +14,16 @@ import logging
 import sys
 import time
 
-from dotawise.config import LOG_DIR, MY_ACCOUNT_ID, STRATZ_RAW
-from dotawise.crawl import Crawler, add_players, call_history, connect, record_call, stats
+from dotawise.config import LOG_DIR, MY_ACCOUNT_ID, PATCH_IDS, STRATZ_RAW
+from dotawise.crawl import (
+    Crawler,
+    add_players,
+    call_history,
+    connect,
+    record_call,
+    start_new_round,
+    stats,
+)
 from dotawise.filters import is_crusader
 from dotawise.ratelimit import RateLimiter
 from dotawise.stratz import StratzClient
@@ -46,6 +54,11 @@ def main() -> None:
     ap.add_argument("--max-calls", type=int, default=None)
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--min-yield", type=float, default=5.0)
+    ap.add_argument(
+        "--new-round",
+        action="store_true",
+        help="new patch: re-list known players for the active patch ids (DECISIONS D24)",
+    )
     args = ap.parse_args()
     setup_logging()
     log = logging.getLogger("crawl")
@@ -77,6 +90,14 @@ def main() -> None:
             n += add_players(con, [i for i in ids if i != MY_ACCOUNT_ID], 0, int(m["id"]), prio)
         log.info("Seeded %d players from %d of my matches", n, len(mine))
 
+    if args.new_round:
+        n_p, n_m = start_new_round(con, PATCH_IDS)
+        log.info(
+            "New round for patch ids %s: %d players re-queued, %d matches revived",
+            PATCH_IDS,
+            n_p,
+            n_m,
+        )
     crawler = Crawler(client, con, min_yield=args.min_yield)
     reason = crawler.run(args.target, max_calls=args.max_calls)
     log.info("Stopped: %s. %s. Session calls: %d", reason, stats(con), client.calls)

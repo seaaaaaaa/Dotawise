@@ -15,7 +15,11 @@ from dotawise.winprob import BUCKETS, paired_delta
 
 CONFIGS = [
     ("v3 (current)", "v3_norank", {}),
-    ("v4: + Aegis held / Roshan kills", "v4", {}),
+    ("+ Cheese/Rapier/Gem held", "v5_inv", {}),
+    ("+ networth of dead heroes", "v5_deadnw", {}),
+    ("+ lead trajectory", "v5_traj", {}),
+    ("+ draft strength given game length so far", "v5_draftt", {}),
+    ("+ all of the above", "v5_all", {}),
 ]
 
 

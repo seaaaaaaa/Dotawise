@@ -62,3 +62,14 @@ duration, anything from `players` final stats (kills/deaths/networth at the end 
 |---|---|---|
 | `rad_aegis`, `dire_aegis`, `aegis_diff` | inventory snapshot for minute t | snapshot index t+1 = game state at 60t (checked against 1,576 purchases); the Aegis is in a hero's inventory or not |
 | `rad_rosh`, `dire_rosh`, `rosh_diff` | Aegis pickups up to t | cumulative count of minutes where a side newly holds the Aegis |
+
+**v5 additions** (default model, DECISIONS D22):
+
+| Feature | Window | Why it can't leak |
+|---|---|---|
+| `nw_lead_max`, `nw_lead_min` | minutes 0..t | cumulative max/min within the match |
+| `d_nw_1`, `d_nw_10`, `d_kills_1` | t−1 or t−10 to t | backward differences (null before minute 10) |
+| `rad_dead_nw`, `dire_dead_nw`, `dead_nw_diff` | deaths with s ≤ 60t < s + time dead; networth row t | same death window as `rad_dead`; tested against a brute-force recount |
+| `cheese_diff`, `rapier_diff`, `gem_diff` | inventory snapshot t+1 (= state at 60t) | heroes per side carrying the item; null without inventory data |
+
+Tested and rejected: `draft_wr_t` (hero win rate among games that reached the current minute).

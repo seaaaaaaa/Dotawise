@@ -80,3 +80,11 @@ def test_hero_encoding(canon):
     assert len(hcols) == 10
     row = f.row(0, named=True)
     assert sum(row[c] for c in hcols) == 0  # five +1 (Radiant) and five -1 (Dire)
+
+
+def test_every_feature_list_is_registered():
+    from dotawise.pipeline import FEATURE_SETS, feature_list
+
+    for fs in FEATURE_SETS:
+        assert feature_list(fs)
+    assert "v5" in FEATURE_SETS
