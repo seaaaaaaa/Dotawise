@@ -268,3 +268,108 @@ block, share of mean |SHAP|), the draft falls from 28% at minute 5 to 9% at minu
 buildings rise from 1% to 19%; the gold lead stays at 45–48%. The Model report page shows this.
 Rejected: KernelSHAP/`shap` (slower, approximate, extra dependency); per-feature lists (60+
 features, many one-hot or near-duplicates: unreadable).
+
+## D29 — TabPFN: matches LightGBM on equal data, not adopted (2026-12-18)
+TabPFN v2 (pretrained tabular foundation model; v2.5 and later need a Prior Labs licence login,
+so v2) tried as a benchmark and as a model, same time split, same v5 features. Its pretraining
+covers ≤ 10,000 context rows and we have 455k training rows, so one context per minute: the
+training matches' rows at that minute, one per match (`foundation.PerMinuteTabPFN`). Control:
+LightGBM fitted on exactly those per-minute rows. Blend weight chosen on validation only.
+Test log loss at 5/10/20/30/40 (paired difference from production LightGBM, 95% CI):
+- LightGBM production: 0.647 / 0.615 / 0.524 / 0.424 / 0.372.
+- LightGBM, minute rows only: 0.649 / 0.616 / 0.528 / 0.425 / 0.379 (minute 40 +0.0066
+  [+0.0008, +0.0128]: pooling all minutes helps most where long games are scarce).
+- TabPFN, 1k / 3k / 10k matches of context: at 10k 0.646 / 0.616 / 0.527 / 0.430 / 0.377;
+  minute 5 −0.0013 [−0.0050, +0.0020], minute 30 +0.0060 [+0.0005, +0.0112], others within
+  noise. Still improving from 1k to 10k (minute 5: 0.660 → 0.651 → 0.646). Minute 40 had only
+  6,494 training matches. AUC is slightly higher than LightGBM's up to minute 20 (0.673 vs 0.669
+  at minute 5), so the late-game gap is calibration and sharpness, not ranking.
+- Blend 0.30 LightGBM + 0.70 TabPFN: best on validation at every minute, but on test no
+  minute improves significantly (minute 5 −0.0016 [−0.0042, +0.0006]; minute 30 +0.0026).
+  Validation picked the weight and also looked best: selection optimism, which is why the test
+  block is only reported.
+- My 23 games: too few to separate the models (TabPFN better at minute 20, worse at 5 and 40).
+Reading: with no tuning, TabPFN equals a tuned LightGBM given the same rows; LightGBM's edge
+comes from using every minute of every match. Not adopted, neither alone nor blended: no
+significant test gain; ~100× slower (11.6 min for the 10k run on an M5 Pro GPU vs 7 s to train
+LightGBM on all rows); torch and LightGBM segfault in one process on macOS (two OpenMP
+runtimes), so it would need its own process; it would break the exact TreeSHAP key-moment
+drivers (D28). Kept as a benchmark: `scripts/tabpfn_benchmark.py` (optional uv group
+`tabpfn`), results on the Model report page. Worth retrying with the newest TabPFN, which
+accepts larger contexts, after the licence step.
+
+## D30 — Tuning TabPFN: stacking helps, nothing beats LightGBM on test (2026-12-18)
+`scripts/tabpfn_tune.py`. Four TabPFN v2 variants, 10k-match context per minute, chosen on the
+odd-id half of validation (per-minute Platt recalibration and blend weights fitted on the
+even half), then only the chosen setup scored on test.
+Validation (mean log loss over minutes 5–40): production LightGBM 0.5008; TabPFN base 0.4981;
+16 prompts 0.4979 at twice the time; top-20 features 0.4999; stacking (v5 + LightGBM's logit,
+out-of-fold for training rows via `winprob.out_of_fold`, 5 folds of whole matches) 0.4969, and
+0.4962 with recalibration: chosen before looking at test.
+Test, difference from production LightGBM at 5/10/20/30/40 (paired 95% CI):
+- stack +recal (chosen): +0.0017, +0.0072 [+0.0009, +0.0136], +0.0020, +0.0013, +0.0033.
+- stack without recalibration: −0.0009, +0.0013, +0.0007, +0.0022, +0.0037, all CIs cover 0.
+  Stacking closes most of TabPFN's minute-30 gap (+0.0060 in D29 → +0.0022).
+- stack +recal blended with LightGBM: +0.0018, +0.0054 [+0.0006, +0.0103], +0.0007, +0.0004,
+  +0.0016.
+Reading: recalibration fitted on validation made test worse; validation (earlier weeks) and test
+(latest weeks) differ enough that anything fitted on validation beyond early stopping does not
+carry over. Same caution for LightGBM: its validation slopes say it is underconfident at
+minutes 5–10 (Platt slope 1.23, −0.0014 on validation), but that is the same kind of fit, so
+production stays uncalibrated. TabPFN v2 is at its ceiling here: as good as LightGBM, never
+better, 30–70× slower. Not adopted. Remaining lever: a newer TabPFN (larger contexts), which
+needs the user's Prior Labs licence login.
+
+## D31 — Model mixing has a ceiling of ≤ 0.003 log loss (2026-12-18)
+Before trying more stacks or other pretrained tabular models: an upper bound from the test
+predictions already made. LightGBM's and TabPFN's logits correlate 0.976 / 0.971 / 0.983 /
+0.984 / 0.990 at minutes 5/10/20/30/40: the same function learned from the same 39 features.
+Even with the weights chosen by looking at the test answers (an impossible best case), a
+LightGBM + TabPFN + logistic-baseline blend gains 0.0025 / 0.0030 / 0.0011 / 0.0004 / 0.0002,
+below what the test block can resolve (paired CIs about ±0.004), and honest weights from
+validation lost (D29, D30). The limit is information, not the model family: at minute 30 the
+side LightGBM gives over 70% still loses 9.4% of 2,168 test games; more data barely moved AUC
+(D20); STRATZ's own model is at the same level (D8). So no more model mixing; further gains
+need inputs the model does not have yet.
+
+## D32 — Data for buyback, respawn and cooldown features (2026-12-18)
+Checked before building anything (D31: new inputs, not new models). 3 STRATZ calls.
+- Respawn: every stored death (1.29M) has `timeDead`, but it is the time actually spent dead:
+  17% of deaths after minute 40 last under a quarter of the normal respawn (buyback, Aegis).
+  "Dead at minute t" stays leak-free (a fact at t); "respawn time remaining" must use the
+  natural timer from the hero's level, never `timeDead`, which would reveal a later buyback.
+- Buyback and gold on hand: only in `players.playbackData` (`buyBackEvents`,
+  `playerUpdateGoldEvents` every second), which STRATZ rebuilds from the replay on request, at
+  most 1 uncached match per call: 3–6 s and 2–3 MB per match; works for the oldest crawl match.
+  `buyBackEvents.cost` and `deathTimeRemaining` came back 0, so cost needs the game formula.
+  The full training set would take ~15,000 calls (more than a day's 90% cap) unless reduced to
+  per-minute values on the fly and run over two days, or fetched for a subsample.
+- Ultimate / Black King Bar readiness: `abilityUsedEvents` / `itemUsedEvents`, same playback
+  cost, plus cooldown tables by level, talents and items: the most work, last.
+Plan: first the zero-call versions (natural respawn remaining; "bought back recently" detected
+from deaths cut short with no Aegis), ablated as usual; fetch playback data only if they show
+signal.
+
+## D33 — Respawn time remaining and buyback cooldown: real but tiny, not adopted yet (2026-12-18)
+Built from death events alone (D32 plan, zero API calls), `respawn.py`, feature set `v6`.
+- Natural respawn by level learned from 1.29M deaths: the most common duration per level
+  (12, 15, 18, 21, 24, 26 … 34 at level 10, 44 at 12, 54 at 17, 65 at 18, 100 from 25); 83–93%
+  of deaths at levels 2–17 sit exactly on it.
+- Buyback detection checked against the real buyback events of the two replay-parsed matches:
+  17 of 19 found, each within 1 s. First pass had false positives only at the game's last second
+  (the game ending cuts death timers short); the feature counts a buyback only once the hero is
+  back (≤ 60t), so those never count. ~2.4 buybacks per match after that.
+- Buyback cooldown measured, not assumed: gaps between one player's buybacks pile up at
+  480–500 s; 0.8% below 480 s.
+Ablation (same split; v5 = production):
+- Report minutes: validation ±0.001 (both features: −0.001/−0.002 at 30/40, +0.001 at 5/10);
+  test, all paired CIs cover 0; closest: both at minute 30, −0.0014 [−0.0029, +0.0000].
+- Where they should act, all minutes ≥ 30, bootstrap over matches (diagnostic, chosen after the
+  report-minute result): validation −0.0013 [−0.0023, −0.0004]; rows with over 60 s of respawn
+  left on one side −0.0022 [−0.0036, −0.0009]. Test same direction, −0.0006 [−0.0017, +0.0004]
+  and −0.0010 [−0.0022, +0.0003]; buyback-cooldown rows −0.0016 [−0.0036, +0.0005].
+Reading: a real late-game signal of about 0.001–0.002, inside the D31 ceiling for new inputs of
+this kind; the dead-hero count and dead networth already carry most of it. Not switched to
+production on these numbers (no report-minute gain on validation, per the protocol). Fetching
+gold on hand (≈15,000 replay calls) to refine buyback availability is not worth it: the cooldown
+part, which these rows isolate, adds at most ~0.002.

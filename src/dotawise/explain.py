@@ -27,7 +27,9 @@ DRIVER_GROUPS: dict[str, list[str]] = {
     "Kills": ["kill_diff", "d_kills_1", "d_kills_3", "d_kills_5"],
     "Heroes dead right now": [
         "rad_dead", "dire_dead", "dead_diff", "rad_dead_nw", "dire_dead_nw", "dead_nw_diff",
+        "rad_respawn_s", "dire_respawn_s", "respawn_diff",
     ],
+    "Buyback": ["rad_bb_cd", "dire_bb_cd", "bb_cd_diff"],
     "Buildings": [
         "rad_towers_lost", "dire_towers_lost", "rad_t_lost", "dire_t_lost", "rad_t4_lost",
         "dire_t4_lost", "rad_rax_lost", "dire_rax_lost",

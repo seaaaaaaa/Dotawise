@@ -108,3 +108,33 @@ def test_ece_perfect_and_biased():
     y = np.array([0, 1] * 50)
     assert ece(y, np.full(100, 0.5)) < 1e-9
     assert abs(ece(y, np.full(100, 0.8)) - 0.3) < 1e-9
+
+
+def test_out_of_fold_never_predicts_a_match_it_trained_on(monkeypatch):
+    import dotawise.winprob as wp
+
+    seen: list[set[int]] = []
+
+    class Fake:
+        def __init__(self, features=None, params=None):
+            pass
+
+        def fit(self, df, y, val_df=None, val_y=None):
+            self.ids = set(df["match_id"].to_list())
+            seen.append(self.ids)
+            return self
+
+        def predict(self, df):
+            assert not self.ids & set(df["match_id"].to_list())
+            return np.full(df.height, len(seen), dtype=float)
+
+    monkeypatch.setattr(wp, "LGBMWinProb", Fake)
+    df = pl.DataFrame({"match_id": [i for i in range(20) for _ in range(3)], "f": range(60)})
+    y = np.zeros(60)
+    p = wp.out_of_fold(df, y, df.head(1), y[:1], ["f"], n_folds=4)
+    assert len(seen) == 4 and set(p.tolist()) == {1.0, 2.0, 3.0, 4.0}
+    # all rows of one match come from the same fold model
+    per_match = (
+        pl.DataFrame({"m": df["match_id"], "p": p}).group_by("m").agg(pl.col("p").n_unique())
+    )
+    assert (per_match["p"] == 1).all()

@@ -33,6 +33,8 @@ EXPERIMENTS = [
     ("Monotone constraints off", "+0.0027 on validation", "rejected", "D22"),
     ("5-seed bagging, blending with logistic regression", "≈ 0", "rejected", "D22"),
     ("More data (2.6k → 10.5k training matches)", "AUC change ≤ 0.005", "learning curve", "D20"),
+    ("TabPFN v2 foundation model, alone or blended", "−0.002 to +0.006, none significant better", "benchmark only", "D29"),  # noqa: E501
+    ("TabPFN tuned: stacking on LightGBM, recalibration, 16 prompts, top-20 features", "best on validation; on test −0.001 to +0.007, none better", "rejected", "D30"),  # noqa: E501
 ]  # fmt: skip
 
 
@@ -194,3 +196,50 @@ if bias_file.exists():
         st.caption(f"Measured on model {bj.get('model_dir')}; rerun scripts/bias_check.py.")
 else:
     st.info("Run `scripts/second_seed.py`, then `scripts/bias_check.py`.")
+
+st.markdown("#### Foundation model benchmark: TabPFN")
+tab_file = DATA_DIR / "reports" / "tabpfn_benchmark.json"
+if tab_file.exists():
+    tj = json.loads(tab_file.read_text())
+    st.write(
+        f"TabPFN (version {tj['version']}) is pretrained on synthetic tables and predicts from a "
+        "context of labelled rows, with no training on our data. Its pretraining covers up to "
+        "10,000 context rows, so it gets one context per minute: training matches at that "
+        "minute. *LightGBM (minute only)* sees the same rows, which separates the algorithm "
+        "from the data volume. Test block, log loss (lower is better), and the paired "
+        "difference from the production model:"
+    )
+    trows = []
+    for label, r in tj["models"].items():
+        row: dict[str, object] = {"Model": label}
+        for b in BUCKETS:
+            v = r["test"].get(b, {}).get("log_loss")
+            d_ = (r.get("test_minus_production") or {}).get(b)
+            cell = f"{v['value']:.3f}" if v else "–"
+            if d_:
+                cell += f" ({d_['delta']:+.3f} [{d_['ci'][0]:+.3f}, {d_['ci'][1]:+.3f}])"
+            row[f"Minute {b}"] = cell
+        row["Time (s)"] = round(r["seconds"]) if r.get("seconds") else None
+        trows.append(row)
+    st.dataframe(pl.DataFrame(trows), hide_index=True, width="stretch")
+    st.caption(
+        f"Blend weight chosen on validation: {tj['blend_weight_lightgbm']:.2f} on LightGBM. "
+        "Details and the decision in DECISIONS.md (D29)."
+    )
+    if tuned := tj.get("tuned"):
+        st.markdown(f"**Tuned on validation, then tested once:** variant `{tuned['variant']}`")
+        urows = []
+        for label, r in tuned["models"].items():
+            row = {"Model": label}
+            for b in BUCKETS:
+                v = r["test"].get(b, {}).get("log_loss")
+                d_ = (r.get("test_minus_production") or {}).get(b)
+                cell = f"{v['value']:.3f}" if v else "–"
+                if d_:
+                    cell += f" ({d_['delta']:+.3f} [{d_['ci'][0]:+.3f}, {d_['ci'][1]:+.3f}])"
+                row[f"Minute {b}"] = cell
+            urows.append(row)
+        st.dataframe(pl.DataFrame(urows), hide_index=True, width="stretch")
+        st.caption("Recalibration and blend weights fitted on validation only (D30).")
+else:
+    st.info("Run `TABPFN_NO_BROWSER=1 uv run --group tabpfn python scripts/tabpfn_benchmark.py`.")

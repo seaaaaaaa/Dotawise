@@ -14,12 +14,10 @@ from dotawise.pipeline import load_tables, train
 from dotawise.winprob import BUCKETS, paired_delta
 
 CONFIGS = [
-    ("v3 (current)", "v3_norank", {}),
-    ("+ Cheese/Rapier/Gem held", "v5_inv", {}),
-    ("+ networth of dead heroes", "v5_deadnw", {}),
-    ("+ lead trajectory", "v5_traj", {}),
-    ("+ draft strength given game length so far", "v5_draftt", {}),
-    ("+ all of the above", "v5_all", {}),
+    ("v5 (production)", "v5", {}),
+    ("+ respawn time remaining", "v6_respawn", {}),
+    ("+ buyback on cooldown", "v6_bb", {}),
+    ("+ both", "v6", {}),
 ]
 
 

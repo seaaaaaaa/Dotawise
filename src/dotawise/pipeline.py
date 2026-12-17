@@ -30,6 +30,7 @@ from .features import (
     build_features,
     hero_columns,
 )
+from .respawn import BUYBACK_FEATURES, RESPAWN_FEATURES, add_respawn_features
 from .roshan import INVENTORY_FEATURES, ROSHAN_FEATURES, add_roshan_features
 from .winprob import (
     BUCKETS,
@@ -88,6 +89,29 @@ def feature_list(feature_set: str) -> list[str]:
         "v5_draftt": [*v3_nr, *DRAFT_T_FEATURES],
         # D22 default: lead trajectory + held Cheese/Rapier/Gem + dead-hero networth.
         "v5": [*v3_nr, *TRAJ_FEATURES, *INVENTORY_FEATURES, *DEAD_NW_FEATURES],
+        # D33 candidates: natural respawn time remaining, buyback on cooldown.
+        "v6_respawn": [
+            *v3_nr,
+            *TRAJ_FEATURES,
+            *INVENTORY_FEATURES,
+            *DEAD_NW_FEATURES,
+            *RESPAWN_FEATURES,
+        ],
+        "v6_bb": [
+            *v3_nr,
+            *TRAJ_FEATURES,
+            *INVENTORY_FEATURES,
+            *DEAD_NW_FEATURES,
+            *BUYBACK_FEATURES,
+        ],
+        "v6": [
+            *v3_nr,
+            *TRAJ_FEATURES,
+            *INVENTORY_FEATURES,
+            *DEAD_NW_FEATURES,
+            *RESPAWN_FEATURES,
+            *BUYBACK_FEATURES,
+        ],
         "v5_all": [
             *v3_nr,
             *INVENTORY_FEATURES,
@@ -114,6 +138,9 @@ FEATURE_SETS = (
     "v5_traj",
     "v5_draftt",
     "v5_all",
+    "v6_respawn",
+    "v6_bb",
+    "v6",
 )
 
 
@@ -145,7 +172,8 @@ def features_for(
     a = t.get("aegis_minute")
     if a is not None:
         a = a.filter(pl.col("match_id").is_in(ids.implode()))
-    return add_roshan_features(f, a)
+    f = add_roshan_features(f, a)
+    return add_respawn_features(f, sub(t["events"]), a)
 
 
 def match_weights(df: pl.DataFrame) -> np.ndarray:

@@ -57,6 +57,13 @@ MONOTONE = {
     "draft_wr_t": 1,
     "cheese_diff": 1,
     "draft_syn": 1,
+    # D33: longer respawns / buyback on cooldown hurt that side.
+    "rad_respawn_s": -1,
+    "dire_respawn_s": 1,
+    "respawn_diff": -1,
+    "rad_bb_cd": -1,
+    "dire_bb_cd": 1,
+    "bb_cd_diff": -1,
     "draft_counter": 1,
 }
 
@@ -181,6 +188,30 @@ class LGBMWinProb:
         assert self.booster is not None
         g = self.booster.feature_importance("gain")
         return dict(sorted(zip(self.features, g.tolist(), strict=True), key=lambda kv: -kv[1]))
+
+
+def out_of_fold(
+    df: pl.DataFrame,
+    y: np.ndarray,
+    val_df: pl.DataFrame,
+    val_y: np.ndarray,
+    features: list[str],
+    n_folds: int = 5,
+    seed: int = 0,
+) -> np.ndarray:
+    """LightGBM predictions for every row of `df` from a model that never saw that row's match
+    (folds group whole matches), for stacking (D30). Each fold model early-stops on `val_df`."""
+    ids = df["match_id"].unique().sort().to_numpy()
+    fold_of = dict(
+        zip(ids.tolist(), np.random.default_rng(seed).permutation(len(ids)) % n_folds, strict=True)
+    )
+    fold = np.array([fold_of[i] for i in df["match_id"].to_list()])
+    out = np.empty(df.height)
+    for k in range(n_folds):
+        held = fold == k
+        m = LGBMWinProb(features=features).fit(df.filter(~held), y[~held], val_df, val_y)
+        out[held] = m.predict(df.filter(held))
+    return out
 
 
 # --------------------------------------------------------------------------- evaluation

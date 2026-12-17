@@ -57,6 +57,16 @@ The app's **Model report** page shows all of this live from the latest model: th
 with intervals, calibration curves, SHAP reliance by minute, every experiment, and the
 second-seed bias check.
 
+**Foundation-model benchmark (D29).** TabPFN v2, a pretrained tabular foundation model with no
+training on our data, given 10,000 training matches per minute as context: test log loss
+0.646 / 0.616 / 0.527 / 0.430 / 0.377, level with LightGBM fitted on the same rows and within
+0.006 of production. A validation-weighted blend improves no minute significantly on test.
+Not adopted: about 100× slower, needs its own process (torch and LightGBM clash on macOS), and
+would lose the exact SHAP drivers. LightGBM's edge comes from using every minute of every match.
+Tuning it (D30): stacking on LightGBM's out-of-fold prediction closes most of its minute-30 gap
+and wins on validation, but on test no variant beats LightGBM, and recalibration fitted on
+validation makes test worse: the latest weeks differ from the weeks before them.
+
 **Position detection** (needed for OpenDota fallback games) agrees with STRATZ on 96.2% of
 30,000 player-games.
 
@@ -120,6 +130,12 @@ uv run python scripts/refresh_patch.py --check   # live patch vs active patch
 - Reports for new games go to `data/reports/<match_id>.md`.
 - Set `DISCORD_WEBHOOK_URL` in `.env` to have each report posted to a private Discord channel.
 
+Optional foundation-model benchmark (installs PyTorch; about 15 minutes on an M5 Pro):
+
+```bash
+TABPFN_NO_BROWSER=1 uv run --group tabpfn python scripts/tabpfn_benchmark.py
+```
+
 Checks (also run by GitHub Actions on Python 3.11 and 3.12, with no data and no token):
 
 ```bash
@@ -131,7 +147,7 @@ uv run ruff check . && uv run ruff format --check .
 
 | Path | What |
 |---|---|
-| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `roles`, `benchmarks`, `progress`, `report`, `patch`, `app` + `views/` (Coach, Model report) |
+| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `foundation` (TabPFN), `roles`, `benchmarks`, `progress`, `report`, `patch`, `app` + `views/` (Coach, Model report) |
 | `scripts/` | Thin command-line entry points |
 | `tests/` | pytest, including leakage tests and a real-match fixture |
 | `DECISIONS.md` | Every design choice and experiment, with numbers |

@@ -104,3 +104,19 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
   names). A fresh clone failed 40 tests. Now `/data/`; constants are committed.
 - GitHub Actions CI: ruff + pytest on Python 3.11 and 3.12, no data and no token needed;
   100 tests pass on a clean copy without `data/`.
+
+## TabPFN benchmark (2026-12-18)
+- `foundation.py` (per-minute TabPFN contexts, logit blend, weight chosen on validation) with 5
+  tests using a fake classifier, so CI needs no torch. `scripts/tabpfn_benchmark.py`; TabPFN in
+  a child process (torch + LightGBM segfault together on macOS). Optional uv group `tabpfn`.
+- Result (D29): TabPFN v2 with 10k-match contexts is level with LightGBM on equal data, within
+  0.006 of production (worse at minute 30), blend no significant gain on test. Not adopted;
+  shown on the Model report page. Newer TabPFN needs the user's licence login.
+- Tuning (D30): `scripts/tabpfn_tune.py`, `winprob.out_of_fold` (tested: no row is predicted by
+  a model that saw its match), `foundation.PerMinuteCalibrator`. Stacking won validation; on test
+  nothing beats production LightGBM; recalibration fitted on validation hurt test. Closed.
+- Data check for new inputs (D32): respawn timing stored for all deaths; buyback/gold on hand
+  only via per-match replay rebuilds (1 match per call). 3 STRATZ calls used.
+- Respawn/buyback features (D33): `respawn.py`, 6 leakage tests, feature set `v6`. Late-game gain
+  ~0.001–0.002 (significant on validation, same direction on test); production stays v5;
+  replay fetch for gold on hand not worth it.

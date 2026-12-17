@@ -73,3 +73,10 @@ duration, anything from `players` final stats (kills/deaths/networth at the end 
 | `cheese_diff`, `rapier_diff`, `gem_diff` | inventory snapshot t+1 (= state at 60t) | heroes per side carrying the item; null without inventory data |
 
 Tested and rejected: `draft_wr_t` (hero win rate among games that reached the current minute).
+
+## Respawn and buyback (D33; feature set `v6`, not in production)
+
+| Feature | Window | Why it can't leak |
+|---|---|---|
+| `rad_respawn_s`, `dire_respawn_s`, `respawn_diff` | deaths with s ≤ 60t < s + time dead; level at death | seconds left on the *natural* timer for the level at death (learned table, 12 s at level 1 to 100 s from level 25), never `timeDead`, which a later buyback shortens; tested with a buyback after 60t |
+| `rad_bb_cd`, `dire_bb_cd`, `bb_cd_diff` | buybacks with back time ≤ 60t < back + 480 s | buyback = death ending under 75% of its natural timer, no own-side Aegis at the minute of death, not Wraith King; counts only once the hero is back (≤ 60t). A death cut short by the game ending comes back at the end, after every row. Null for sources without death durations. Tested for each case |

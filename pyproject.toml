@@ -21,6 +21,9 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.7"]
+tabpfn = [
+    "tabpfn>=10.5.0",
+]
 
 [build-system]
 requires = ["hatchling"]
