@@ -131,13 +131,22 @@ class PerMinuteCalibrator:
         self.params: dict[int, tuple[float, float]] = {}
 
     def fit(self, y: np.ndarray, p: np.ndarray, minutes: np.ndarray) -> PerMinuteCalibrator:
+        import inspect
+
         from sklearn.linear_model import LogisticRegression
 
+        # Near-unpenalised Platt fit. scikit-learn 1.10 added `alpha` and deprecated `C`; 1.9 (the
+        # newest release for Python 3.11) only has `C`. alpha = 1 / C.
+        weak = (
+            {"alpha": 1e-6}
+            if "alpha" in inspect.signature(LogisticRegression).parameters
+            else {"C": 1e6}
+        )
         for m in sorted(set(minutes.tolist())):
             rows = minutes == m
             if len(set(y[rows].tolist())) < 2:
                 continue
-            lr = LogisticRegression(alpha=1e-6).fit(logit(p[rows]).reshape(-1, 1), y[rows])
+            lr = LogisticRegression(**weak).fit(logit(p[rows]).reshape(-1, 1), y[rows])
             self.params[int(m)] = (float(lr.coef_[0, 0]), float(lr.intercept_[0]))
         return self
 
