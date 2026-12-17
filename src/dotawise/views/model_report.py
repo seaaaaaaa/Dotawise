@@ -1,0 +1,196 @@
+"""Model report: the evidence behind the win-probability model, in one page."""
+
+from __future__ import annotations
+
+import json
+
+import plotly.graph_objects as go
+import polars as pl
+import streamlit as st
+
+from dotawise.config import DATA_DIR
+from dotawise.explain import reliance_by_minute
+from dotawise.pipeline import latest_model_dir, load_tables, model_frame
+from dotawise.winprob import load
+
+BUCKETS = ("5", "10", "20", "30", "40")
+
+# Test log-loss effect of each idea (negative = better), from DECISIONS.md.
+EXPERIMENTS = [
+    ("Draft strength (shrunk hero win rates, late scaling, out-of-fold)", "≈ −0.010", "kept", "D18"),  # noqa: E501
+    ("Extra-randomized trees", "−0.0023 alone; −0.0042 with v5 features", "kept", "D22"),
+    ("Lead trajectory (biggest lead so far, 1/10-min change)", "−0.0017 [−0.0029, −0.0005]", "kept", "D22"),  # noqa: E501
+    ("Building types instead of one count", "≈ 0 (kept for correctness)", "kept", "D20"),
+    ("Cheese / Rapier / Gem, dead-hero networth", "≈ 0", "kept", "D22"),
+    ("Hero one-hot", "no gain", "rejected", "D15"),
+    ("Hero synergy / counter pairs", "no signal (AUC 0.49 / 0.51)", "rejected", "D19"),
+    ("Sample weighting", "worse", "rejected", "D18"),
+    ("Match rank as a feature", "no effect", "rejected", "D20"),
+    ("Draft stats from the latest patch only", "+0.002 to +0.004 on validation", "rejected", "D20"),
+    ("Hyperparameter search (17 trials)", "no gain over defaults", "rejected", "D20"),
+    ("Roshan / Aegis features", "|Δ| ≤ 0.0004", "rejected", "D21"),
+    ("Draft win rate given game length so far", "+0.0012 to +0.0029", "rejected", "D22"),
+    ("Monotone constraints off", "+0.0027 on validation", "rejected", "D22"),
+    ("5-seed bagging, blending with logistic regression", "≈ 0", "rejected", "D22"),
+    ("More data (2.6k → 10.5k training matches)", "AUC change ≤ 0.005", "learning curve", "D20"),
+]  # fmt: skip
+
+
+@st.cache_resource
+def get(name: str):
+    d = latest_model_dir()
+    return load(d), json.loads((d / "meta.json").read_text())
+
+
+@st.cache_data
+def reliance(name: str) -> pl.DataFrame:
+    model, meta = get(name)
+    t = load_tables()
+    m = t["matches"].filter(pl.col("keep") & ~pl.col("is_mine")).sort("start_time")
+    ids = m["match_id"].tail(meta["n_matches"]["test"]).to_list()  # the test block
+    return reliance_by_minute(model, model_frame(t, model, ids))
+
+
+d = latest_model_dir()
+if d is None:
+    st.warning("No trained model yet.")
+    st.stop()
+model, meta = get(d.name)
+te = meta["test"]
+st.title("Model report")
+n = meta["n_matches"]
+st.caption(
+    f"Model `{d.name}` · features `{meta.get('feature_set')}` · trained on {n['train']:,} matches, "
+    f"early-stopped on {n['val']:,}, tested on the {n['test']:,} most recent (time split). "
+    "My own games are never used for training. Intervals are 95% bootstrap over matches."
+)
+
+st.markdown("#### Accuracy on the held-out test block")
+sz = (te.get("stratz_winrates") or {}).get("stratz", {})
+so = (te.get("stratz_winrates") or {}).get("lightgbm", {})
+rows = []
+for b in BUCKETS:
+    r, bl, dl = te["lightgbm"][b], te["baseline"][b], te["lgbm_minus_baseline_logloss"][b]
+    rows.append(
+        {
+            "Minute": int(b),
+            "Log loss": f"{r['log_loss']['value']:.3f} [{r['log_loss']['ci'][0]:.3f}, "
+            f"{r['log_loss']['ci'][1]:.3f}]",
+            "AUC": round(r["auc"]["value"], 3),
+            "Brier": round(r["brier"]["value"], 3),
+            "Calibration error": round(r["ece"]["value"], 3),
+            "vs logistic baseline": f"{dl['delta']:+.3f} [{dl['ci'][0]:+.3f}, {dl['ci'][1]:+.3f}]",
+            "STRATZ vs ours (same matches)": f"{sz[b]['log_loss']['value']:.3f} vs "
+            f"{so[b]['log_loss']['value']:.3f}"
+            if b in sz
+            else "",
+        }
+    )
+st.dataframe(pl.DataFrame(rows), hide_index=True, width="stretch")
+mine = meta.get("mine", {}).get("lightgbm", {})
+if mine:
+    st.caption(
+        f"My {meta['mine']['n_matches']} held-out games, log loss by minute: "
+        + ", ".join(f"{b}: {mine[b]['log_loss']['value']:.2f}" for b in BUCKETS if b in mine)
+        + "."
+    )
+
+c1, c2 = st.columns(2)
+with c1:
+    st.markdown("#### Calibration")
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(x=[0, 1], y=[0, 1], mode="lines", line={"dash": "dot", "color": "gray"},
+                   name="perfect", hoverinfo="skip")
+    )  # fmt: skip
+    for b in ("10", "20", "40"):
+        rel = te["reliability_lightgbm"][b]
+        fig.add_trace(
+            go.Scatter(
+                x=[r["mean_pred"] for r in rel],
+                y=[r["frac_pos"] for r in rel],
+                mode="lines+markers",
+                name=f"minute {b}",
+            )
+        )
+    fig.update_layout(
+        xaxis={"title": "Predicted Radiant win chance", "range": [0, 1]},
+        yaxis={"title": "Observed Radiant win rate", "range": [0, 1]},
+        height=380,
+        margin={"t": 10, "b": 40},
+        legend={"orientation": "h", "y": 1.12},
+    )
+    st.plotly_chart(fig, width="stretch")
+with c2:
+    st.markdown("#### What the model relies on, by minute")
+    rl = reliance(d.name)
+    order = rl.group_by("group").agg(pl.col("share").mean()).sort("share", descending=True)
+    fig2 = go.Figure()
+    for g in order["group"]:
+        s = rl.filter(pl.col("group") == g).sort("minute")
+        fig2.add_trace(go.Bar(x=s["minute"].cast(pl.String), y=s["share"], name=g))
+    fig2.update_layout(
+        barmode="stack",
+        xaxis={"title": "Minute", "type": "category"},
+        yaxis={"title": "Share of mean |SHAP| (%)", "range": [0, 100]},
+        height=380,
+        margin={"t": 10, "b": 40},
+        legend={"orientation": "h"},
+    )
+    st.plotly_chart(fig2, width="stretch")
+
+    def share(group: str, minute: int) -> float:
+        v = rl.filter((pl.col("group") == group) & (pl.col("minute") == minute))["share"]
+        return float(v[0]) if v.len() else 0.0
+
+    lo, hi = int(rl["minute"].min()), int(rl["minute"].max())
+    st.caption(
+        f"TreeSHAP on the test block, grouped by game concept. From minute {lo} to {hi}: "
+        f"gold lead {share('Gold lead', lo):.0f}% → {share('Gold lead', hi):.0f}%, "
+        f"draft {share('Draft', lo):.0f}% → {share('Draft', hi):.0f}%, "
+        f"buildings {share('Buildings', lo):.0f}% → {share('Buildings', hi):.0f}%."
+    )
+
+st.markdown("#### What moved the needle, and what didn't")
+st.dataframe(
+    pl.DataFrame(EXPERIMENTS, schema=["Idea", "Test log loss effect", "Outcome", "Decision"],
+                 orient="row"),
+    hide_index=True,
+    width="stretch",
+)  # fmt: skip
+st.caption("Each idea chosen on validation data, then confirmed on test with paired bootstrap; "
+           "details and intervals in DECISIONS.md.")  # fmt: skip
+
+st.markdown("#### Sampling bias: an independently seeded crawl")
+bias_file = DATA_DIR / "reports" / "bias_check.json"
+if bias_file.exists():
+    bj = json.loads(bias_file.read_text())
+    top = bj["main_top_region"]
+    st.write(
+        f"The main crawl starts from my games, so it is {top['main']:.0%} one region "
+        f"(Southeast Asia). A second crawl seeded from random Crusader games worldwide "
+        f"({bj['n_seed2']:,} matches, {bj['shared']} shared) has {top['seed2']:.0%} there. "
+        f"Hero pick rates still correlate {bj['hero_corr']:.2f}. The model never saw these "
+        "matches:"
+    )
+    st.dataframe(
+        pl.DataFrame(
+            [
+                {
+                    "Minute": r["minute"],
+                    "Log loss, second seed": f"{r['ll_seed2']:.3f} [{r['ll_seed2_ci'][0]:.3f}, "
+                    f"{r['ll_seed2_ci'][1]:.3f}]",
+                    "Log loss, own test": round(r["ll_main"], 3),
+                    "AUC, second seed": round(r["auc_seed2"], 3),
+                    "AUC, own test": round(r["auc_main"], 3),
+                }
+                for r in bj["model"]
+            ]
+        ),
+        hide_index=True,
+        width="stretch",
+    )
+    if bj.get("model_dir") != d.name:
+        st.caption(f"Measured on model {bj.get('model_dir')}; rerun scripts/bias_check.py.")
+else:
+    st.info("Run `scripts/second_seed.py`, then `scripts/bias_check.py`.")

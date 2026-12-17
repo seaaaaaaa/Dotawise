@@ -26,6 +26,8 @@ class KeyMoment:
     p_before: float
     p_after: float
     notes: list[str] = field(default_factory=list)
+    # What moved the model (D28): [(feature group, win-chance points)], sums to the swing.
+    drivers: list[tuple[str, float]] = field(default_factory=list)
 
     @property
     def delta(self) -> float:
@@ -193,15 +195,27 @@ def key_moments(
     my_slot: int,
     k: int = 3,
     aegis: pl.DataFrame | None = None,
+    shap: np.ndarray | None = None,
+    features: list[str] | None = None,
 ) -> list[KeyMoment]:
+    """`shap` (optional): per-minute SHAP rows aligned with `p_my` (explain.contributions)."""
+    from .explain import swing_drivers
+
+    me = players.filter(pl.col("slot") == my_slot).row(0, named=True)
     out = []
     for t in find_swings(p_my, k=k):
+        drivers: list[tuple[str, float]] = []
+        if shap is not None and features is not None:
+            drivers = swing_drivers(
+                shap[t - 1], shap[t], features, float(p_my[t] - p_my[t - 1]), bool(me["is_radiant"])
+            )
         out.append(
             KeyMoment(
                 minute=t,
                 p_before=float(p_my[t - 1]),
                 p_after=float(p_my[t]),
                 notes=describe(t, events, players, my_slot, aegis),
+                drivers=drivers,
             )
         )
     return out

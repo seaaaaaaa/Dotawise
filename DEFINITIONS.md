@@ -36,6 +36,9 @@
   points at minute 10 or earlier; DECISIONS D27), at least 3 minutes apart (a quiet game can have
   fewer than 3), annotated with
   events in the surrounding window. Never called a "mistake": a swing can come from any player.
+- **What moved the model** (D28): the swing split into feature groups by TreeSHAP, in win-chance
+  points for my team; the parts add up to the swing. It describes the model's inputs, not who
+  did what.
 
 ## Benchmarks (checkpoint 3)
 - **Peer group**: Crusader matches (average rank 31–35) that pass the match filters, current

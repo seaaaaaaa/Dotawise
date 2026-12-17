@@ -90,3 +90,17 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
   swing had no event at all, so it comes from the model moving off its pre-game estimate.
 - Change (D27): early swings need 15 points. Reviewed games: 5 misses dropped, 23 useful kept,
   5 new later moments shown (unreviewed). Next: review the other 10 games for an unbiased rate.
+
+## Explanations, model report, CI (2026-12-18)
+- SHAP drivers per key moment (D28): `explain.py` (grouped TreeSHAP from LightGBM's
+  `pred_contrib`), `pipeline.score_and_explain`, `KeyMoment.drivers`; shown on the Coach page
+  and in post-match reports ("What moved the model"). 5 new tests: exact additivity, Dire sign
+  flip, attribution to the one feature that changed, every feature grouped.
+- On my 23 games: 68 moments, top driver gold lead 53, XP 10, buildings 3, dead heroes 2.
+- App split into two pages (`st.navigation`): Coach, and Model report (test metrics with CIs,
+  calibration, SHAP reliance by minute, experiment ledger, second-seed bias check).
+  `scripts/bias_check.py` now saves `data/reports/bias_check.json` for that page.
+- Fix: `.gitignore` had `data/`, which also hid `src/dotawise/data/constants.json` (hero/item
+  names). A fresh clone failed 40 tests. Now `/data/`; constants are committed.
+- GitHub Actions CI: ruff + pytest on Python 3.11 and 3.12, no data and no token needed;
+  100 tests pass on a clean copy without `data/`.

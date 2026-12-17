@@ -358,6 +358,14 @@ def score_matches(
     t: dict[str, pl.DataFrame], model: LGBMWinProb, match_ids: list[int]
 ) -> pl.DataFrame:
     """Per-minute P(Radiant win) for the given matches."""
+    f = model_frame(t, model, match_ids)
+    return f.select("match_id", "minute").with_columns(pl.Series("p_radiant", model.predict(f)))
+
+
+def model_frame(
+    t: dict[str, pl.DataFrame], model: LGBMWinProb, match_ids: list[int]
+) -> pl.DataFrame:
+    """Feature rows (match_id, minute, model features), sorted, exactly as the model sees them."""
     heroes = any(c.startswith("h") and c[1:].isdigit() for c in model.features)
     draft = getattr(model, "draft", None)
     dr = draft.transform(_players_of(t, match_ids)) if draft is not None else None
@@ -365,7 +373,17 @@ def score_matches(
     for c in model.features:
         if c not in f.columns:
             f = f.with_columns(pl.lit(0).cast(pl.Int8).alias(c))
-    return f.select("match_id", "minute").with_columns(pl.Series("p_radiant", model.predict(f)))
+    return f.sort("match_id", "minute")
+
+
+def score_and_explain(
+    t: dict[str, pl.DataFrame], model: LGBMWinProb, match_id: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(minutes, P(Radiant win), SHAP rows in Radiant log-odds) for one match, aligned (D28)."""
+    from .explain import contributions
+
+    f = model_frame(t, model, [match_id])
+    return f["minute"].to_numpy(), model.predict(f), contributions(model, f)
 
 
 def summary_table(meta: dict[str, Any]) -> str:

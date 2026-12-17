@@ -13,9 +13,10 @@ import polars as pl
 
 from .benchmarks import Benchmarks, biggest_gap, describe_gap
 from .config import MY_ACCOUNT_ID
+from .explain import describe_drivers
 from .moments import key_moments, my_team_curve
 from .normalize import constants
-from .pipeline import score_matches
+from .pipeline import score_and_explain
 
 
 def summary(
@@ -33,8 +34,8 @@ def summary(
     hero = hero_name.get(r["hero_id"], str(r["hero_id"]))
     lines = [f"**{hero} — {'Win' if r['won'] else 'Loss'}** ({m['duration_s'] // 60} min)"]
 
-    scored = score_matches(t, model, [match_id]).sort("minute")
-    p = my_team_curve(scored["p_radiant"].to_numpy(), bool(r["is_radiant"]))
+    _, p_rad, shap_rows = score_and_explain(t, model, match_id)
+    p = my_team_curve(p_rad, bool(r["is_radiant"]))
     ae = t.get("aegis_minute")
     ae = ae.filter(pl.col("match_id") == match_id) if ae is not None else None
     km = key_moments(
@@ -43,6 +44,8 @@ def summary(
         t["players"].filter(pl.col("match_id") == match_id),
         my_slot=r["slot"],
         aegis=ae,
+        shap=shap_rows,
+        features=model.features,
     )
     lines.append("")
     lines.append("Key moments (where the game turned, not who caused it):")
@@ -51,6 +54,8 @@ def summary(
     for i, k in enumerate(km, 1):
         lines.append(f"{i}. {k.headline()}")
         lines += [f"   - {n}" for n in k.notes[:3]]
+        if why := describe_drivers(k.drivers):
+            lines.append(f"   - What moved the model: {why}.")
 
     mine = mine if mine is not None else bench.my_games(t, steam_id)
     row = mine.filter(pl.col("match_id") == match_id)

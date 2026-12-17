@@ -11,6 +11,8 @@ crawl never saw.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import polars as pl
 
@@ -67,9 +69,14 @@ def main() -> None:
     print(f"main crawl: {a.height:,} matches; second seed: {b.height:,} ({len(overlap):,} shared)")
     b_new = b.filter(~pl.col("match_id").is_in(list(overlap)))
 
+    out: dict = {"n_main": a.height, "n_seed2": b_new.height, "shared": len(overlap), "dist": []}
     print("\n| measure | main | second seed | SMD | KS |\n|---|---|---|---|---|")
     for c in [c for c in a.columns if c not in ("match_id", "region_id")]:
         x, y = a[c].to_numpy().astype(float), b_new[c].to_numpy().astype(float)
+        out["dist"].append(
+            {"measure": c, "main": float(np.nanmean(x)), "seed2": float(np.nanmean(y)),
+             "smd": smd(x, y), "ks": ks(x, y)}
+        )  # fmt: skip
         cells = [f"{np.nanmean(x):.2f}", f"{np.nanmean(y):.2f}", f"{smd(x, y):+.2f}"]
         print(f"| {c} | " + " | ".join(cells) + f" | {ks(x, y):.2f} |")
     ra = a["region_id"].value_counts(normalize=True).rename({"proportion": "main"})
@@ -77,6 +84,13 @@ def main() -> None:
     reg = ra.join(rb, on="region_id", how="full", coalesce=True).fill_null(0.0)
     tv = 0.5 * float((reg["main"] - reg["seed2"]).abs().sum())
     print(f"\nRegion mix: total variation distance {tv:.2f}")
+    out["region_tv"] = tv
+    top = reg.sort("main", descending=True).row(0, named=True)
+    out["main_top_region"] = {
+        "region_id": top["region_id"],
+        "main": top["main"],
+        "seed2": top["seed2"],
+    }
     print(reg.sort("main", descending=True).head(6).with_columns(pl.col(pl.Float64).round(3)))
 
     ha = a_t["players"].join(a.select("match_id"), on="match_id")["hero_id"]
@@ -87,6 +101,7 @@ def main() -> None:
     tv_h = 0.5 * float((hp["main"] - hp["seed2"]).abs().sum())
     corr = float(np.corrcoef(hp["main"].to_numpy(), hp["seed2"].to_numpy())[0, 1])
     print(f"Hero pick rates: total variation {tv_h:.2f}, correlation {corr:.2f}")
+    out["hero_tv"], out["hero_corr"] = tv_h, corr
 
     d = latest_model_dir()
     model = load(d)
@@ -99,23 +114,33 @@ def main() -> None:
         y["minute"].to_numpy(),
         n_boot=500,
     )
-    import json
-
     meta = json.loads((d / "meta.json").read_text())
     print("\nCurrent model on second-seed matches (never seen) vs its own test block:")
     print(
         "| minute | n | log loss, second seed [95% CI] | log loss, main test | AUC 2nd | AUC main |"
     )
     print("|---|---|---|---|---|---|")
+    out["model"] = []
     for k, r in ev.items():
         if "log_loss" not in r:
             continue
         mt = meta["test"]["lightgbm"][k]
+        out["model"].append(
+            {"minute": int(k), "n": r["n"], "ll_seed2": r["log_loss"]["value"],
+             "ll_seed2_ci": r["log_loss"]["ci"], "ll_main": mt["log_loss"]["value"],
+             "auc_seed2": r["auc"]["value"], "auc_main": mt["auc"]["value"]}
+        )  # fmt: skip
         print(
             f"| {k} | {r['n']} | {r['log_loss']['value']:.3f} [{r['log_loss']['ci'][0]:.3f}, "
             f"{r['log_loss']['ci'][1]:.3f}] | {mt['log_loss']['value']:.3f} | "
             f"{r['auc']['value']:.3f} | {mt['auc']['value']:.3f} |"
         )
+
+    out["model_dir"] = d.name
+    dest = DATA_DIR / "reports" / "bias_check.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(out, indent=2))
+    print(f"saved {dest.relative_to(DATA_DIR.parent)}")
 
 
 if __name__ == "__main__":

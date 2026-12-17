@@ -244,3 +244,27 @@ moment was larger than 15 points), and 5 later, unreviewed moments take their pl
 the reviewed moments still shown are useful (92%). The threshold was chosen after looking at
 these verdicts, so 92% is optimistic. The honest test is the 10 games not yet reviewed and
 the 5 replacement moments.
+
+## D28 — Explain each key moment with grouped TreeSHAP (2026-12-18)
+A key moment says *when* the game turned; the coach should also say *what the model reacted
+to*. LightGBM's built-in TreeSHAP (`pred_contrib=True`) gives exact per-feature contributions
+to the raw log-odds of each minute; no `shap` dependency. For a swing from minute t−1 to t:
+1. Contribution differences (row t minus row t−1), sign-flipped when I'm Dire, so a positive
+   value always means "towards my team".
+2. Summed into 9 readable groups (Gold lead, XP and levels, Kills, Heroes dead right now,
+   Buildings, Big items, Roshan, Draft, Game time); a test fails if any model feature lands in
+   "Other".
+3. Spread over the swing in probability points in proportion to the log-odds parts. The sigmoid
+   is not linear, so this is an allocation, not a second SHAP run on the probability scale, but
+   the parts add up exactly to the swing shown (tested), and the order and sign are those of
+   exact log-odds SHAP.
+Shown under each moment ("What moved the model"); parts under 1 point hidden. Wording says it
+explains the model, not a player. Cost: under 0.1 s per game.
+On my 23 games (68 moments) the top driver is the gold lead in 53, XP in 10, buildings in 3 and
+dead heroes in 2. Dead heroes rarely lead even after team fights: at the minute-t snapshot the
+kill is already in the gold and XP leads, and the dead heroes are a second, smaller part (e.g.
+Monkey King 57:00, +30 pts: Gold lead +19, Heroes dead right now +6, XP +3). Globally (test
+block, share of mean |SHAP|), the draft falls from 28% at minute 5 to 9% at minute 40, and
+buildings rise from 1% to 19%; the gold lead stays at 45–48%. The Model report page shows this.
+Rejected: KernelSHAP/`shap` (slower, approximate, extra dependency); per-feature lists (60+
+features, many one-hot or near-duplicates: unreadable).

@@ -1,10 +1,14 @@
 # Dotawise
 
+[![CI](https://github.com/seaaaaaaa/Dotawise/actions/workflows/ci.yml/badge.svg)](https://github.com/seaaaaaaa/Dotawise/actions/workflows/ci.yml)
+
 A personal post-match coach for Dota 2. After each game it shows:
 
 1. **Win chance, minute by minute,** from a model trained on 15,000 matches from the same patch.
 2. **The three key moments** where the game turned, with what happened around each one
-   (fights, buildings, Roshan, big items). These show where the game turned, not who caused it.
+   (fights, buildings, Roshan, big items), and **what moved the model**: the swing split into
+   gold, XP, dead heroes, buildings, draft and so on with exact TreeSHAP values that add up to
+   the swing. These show where the game turned, not who caused it.
 3. **How my play compares with winning Crusader players** on the same hero and position (wards,
    deaths, lane, kill participation, key-item timing), with Bayesian shrinkage so that one or
    two games don't produce confident claims.
@@ -43,6 +47,15 @@ What moved the needle (each tested on validation, then confirmed on test; see DE
 Tried and rejected, each with numbers in DECISIONS.md: hero one-hot, hero synergy/counter pairs,
 sample weighting, rank, latest-patch-only draft stats, hyperparameter search, Roshan/Aegis
 features, monotone constraints off, bagging, blending.
+
+**What the model relies on** (TreeSHAP on the test block, share of mean |contribution|): the
+gold lead stays at 45–48% all game; the draft falls from 28% at minute 5 to 9% at minute 40;
+buildings rise from 1% to 19%. A key moment such as "57:00, win chance 50% → 81%" comes with
+"Gold lead +19, Heroes dead right now +6, XP and levels +3" (D28).
+
+The app's **Model report** page shows all of this live from the latest model: the test table
+with intervals, calibration curves, SHAP reliance by minute, every experiment, and the
+second-seed bias check.
 
 **Position detection** (needed for OpenDota fallback games) agrees with STRATZ on 96.2% of
 30,000 player-games.
@@ -107,7 +120,7 @@ uv run python scripts/refresh_patch.py --check   # live patch vs active patch
 - Reports for new games go to `data/reports/<match_id>.md`.
 - Set `DISCORD_WEBHOOK_URL` in `.env` to have each report posted to a private Discord channel.
 
-Checks:
+Checks (also run by GitHub Actions on Python 3.11 and 3.12, with no data and no token):
 
 ```bash
 uv run pytest
@@ -118,7 +131,7 @@ uv run ruff check . && uv run ruff format --check .
 
 | Path | What |
 |---|---|
-| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `roles`, `benchmarks`, `progress`, `report`, `patch`, `app` |
+| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `roles`, `benchmarks`, `progress`, `report`, `patch`, `app` + `views/` (Coach, Model report) |
 | `scripts/` | Thin command-line entry points |
 | `tests/` | pytest, including leakage tests and a real-match fixture |
 | `DECISIONS.md` | Every design choice and experiment, with numbers |
