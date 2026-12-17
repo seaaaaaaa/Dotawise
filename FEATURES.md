@@ -15,8 +15,50 @@ requires identical rows, and injects a future event to check it appears only fro
 | `d_nw_3`, `d_nw_5` | t−k .. t | backward difference; null when t < k |
 | `d_xp_3`, `d_xp_5` | t−k .. t | backward difference |
 | `d_kills_3`, `d_kills_5` | t−k .. t | backward difference |
-| `rad_towers_lost`, `dire_towers_lost` | towers with time ≤ 60t | cumulative count of past events |
-| `h{id}` (optional) | pre-game | +1 Radiant pick, −1 Dire pick; known before minute 0 |
+| `rad_towers_lost`, `dire_towers_lost` | buildings with time ≤ 60t | cumulative count of past events. Counts *every* building STRATZ reports (towers, barracks, fillers); replaced by the typed counts below in the default model (D20). |
+| `h{id}` (optional, off) | pre-game | +1 Radiant pick, −1 Dire pick; known before minute 0 |
+
+**State features** (`--features state` and `full`; `tests/test_features_state.py`):
+
+| Feature | Window | Why it can't leak |
+|---|---|---|
+| `rad_dead`, `dire_dead`, `dead_diff` | deaths with s ≤ 60t < s + time_dead | uses the actual death duration only to say whether the hero is dead *at* 60t (true state, buybacks included); time left to respawn is not used because it would reveal a later buyback. OpenDota has no duration: estimated from game time (14 s + 1.5 s per minute, 6–100 s). |
+| `max_nw_diff` | state at t | richest Radiant hero minus richest Dire hero, networth row t |
+| `core_nw_diff` | state at t | top-two networth per side, Radiant minus Dire |
+| `lvl6_diff` | level-6 times ≤ 60t | heroes with their ultimate; null for OpenDota (no level times) |
+| `bkb_diff` | purchases ≤ 60t | Black King Bars bought |
+| `big_items_diff` | purchases ≤ 60t | finished items costing ≥ 3,500 (no recipes, no Roshan drops) |
+
+**Building features** (default `v3_norank`, replacing `*_towers_lost`; D20):
+
+| Feature | Window | Why it can't leak |
+|---|---|---|
+| `rad_t_lost`, `dire_t_lost` | towers tier 1–3 destroyed ≤ 60t | cumulative count of past events (npcId 16–24 / 26–34) |
+| `rad_t4_lost`, `dire_t4_lost` | tier-4 towers ≤ 60t | npcId 25 / 35 |
+| `rad_rax_lost`, `dire_rax_lost` | barracks ≤ 60t | npcId 38–43 / 44–49 |
+
+`match_rank` (lobby average rank, pre-game) is computed but not in the default model (no gain).
+
+**Draft features** (`full` and later; `src/dotawise/draft.py`):
+
+| Feature | Window | Why it can't leak |
+|---|---|---|
+| `draft_wr` | pre-game | Σ logit(hero win rate) Radiant − Dire. Win rates come from training matches only, shrunk to 50% with 30 pseudo-games. Training rows use out-of-fold rates (5 folds), so a match's own result never feeds its feature. |
+| `draft_late` | pre-game | Σ (shrunk win rate in games ≥ 40 min − in shorter games), Radiant − Dire. Duration is used only as a hero property learned from *other* training matches. |
 
 Not used as features: STRATZ `winRates`/`predictedWinRates` (another model's output), match
 duration, anything from `players` final stats (kills/deaths/networth at the end of the game).
+
+**Pair features** (`--features pairs`; not in the default model, see DECISIONS D19):
+
+| Feature | Window | Why it can't leak |
+|---|---|---|
+| `draft_syn` | pre-game | Σ synergy over same-team pairs, Radiant − Dire. Synergy(a,b) = (wins − expected) / (games + 20), expected from the two heroes' own win rates (additive logit). Training matches only, out-of-fold. |
+| `draft_counter` | pre-game | Σ counter(r, d) over the 25 Radiant-vs-Dire pairs; same residual from r's side, antisymmetric. |
+
+**Roshan features** (`--features v4`; not in the default model, see DECISIONS D21):
+
+| Feature | Window | Why it can't leak |
+|---|---|---|
+| `rad_aegis`, `dire_aegis`, `aegis_diff` | inventory snapshot for minute t | snapshot index t+1 = game state at 60t (checked against 1,576 purchases); the Aegis is in a hero's inventory or not |
+| `rad_rosh`, `dire_rosh`, `rosh_diff` | Aegis pickups up to t | cumulative count of minutes where a side newly holds the Aegis |

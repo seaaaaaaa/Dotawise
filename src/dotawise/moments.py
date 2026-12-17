@@ -75,11 +75,27 @@ def _hero(hid: Any) -> str:
     return constants()["hero_dname"].get(int(hid), str(hid))
 
 
+def _building(npc_id: int | None) -> str | None:
+    """Category of a STRATZ building npcId (DECISIONS D20); None = not worth a note."""
+    if npc_id is None:
+        return "tower"  # OpenDota rows built before D20 carried no id; they were towers only
+    if 16 <= npc_id <= 35:
+        return "tower"
+    if 38 <= npc_id <= 49:
+        return "barracks"
+    return None  # fillers (36/37) and the Ancients (50/51, the game ending)
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}" if word == "barracks" or n == 1 else f"{n} {word}s"
+
+
 def describe(
     minute: int,
     events: pl.DataFrame,
     players: pl.DataFrame,
     my_slot: int,
+    aegis: pl.DataFrame | None = None,
 ) -> list[str]:
     """Plain-language notes on what happened around a swing at `minute` (from my side)."""
     c = constants()
@@ -108,14 +124,32 @@ def describe(
         if ally.filter(pl.col("slot") == my_slot).height:
             notes.append("You were among the allied deaths.")
 
-    towers = ev.filter(pl.col("kind") == "tower_lost")
-    if towers.height:
-        lost = towers.filter(pl.col("is_radiant") == my_rad).height
-        taken = towers.height - lost
-        if taken:
-            notes.append(f"Your team destroyed {taken} tower{'s' * (taken > 1)}.")
-        if lost:
-            notes.append(f"Your team lost {lost} tower{'s' * (lost > 1)}.")
+    # Roshan: an Aegis pickup detected at this minute (DECISIONS D21).
+    if aegis is not None and aegis.height:
+        now = aegis.filter(pl.col("minute") == minute)
+        before = aegis.filter(pl.col("minute") == minute - 1)
+        if now.height and before.height:
+            r, b = now.row(0, named=True), before.row(0, named=True)
+            for rad in (True, False):
+                col = "rad_rosh" if rad else "dire_rosh"
+                if r[col] > b[col]:
+                    who = "Your team" if rad == my_rad else "The enemy"
+                    notes.append(f"{who} took Roshan (Aegis).")
+
+    blds = ev.filter(pl.col("kind") == "tower_lost")
+    if blds.height:
+        npc = blds["npc_id"].to_list() if "npc_id" in blds.columns else [None] * blds.height
+        counts: dict[tuple[bool, str], int] = {}
+        for is_rad, nid in zip(blds["is_radiant"].to_list(), npc, strict=True):
+            cat = _building(nid)
+            if cat:
+                key = (bool(is_rad) == my_rad, cat)
+                counts[key] = counts.get(key, 0) + 1
+        for cat in ("tower", "barracks"):
+            if counts.get((False, cat)):
+                notes.append(f"Your team destroyed {_count(counts[(False, cat)], cat)}.")
+            if counts.get((True, cat)):
+                notes.append(f"Your team lost {_count(counts[(True, cat)], cat)}.")
 
     buys = ev.filter(pl.col("kind") == "purchase")
     if buys.height and "item_id" in buys.columns:
@@ -144,6 +178,7 @@ def key_moments(
     players: pl.DataFrame,
     my_slot: int,
     k: int = 3,
+    aegis: pl.DataFrame | None = None,
 ) -> list[KeyMoment]:
     out = []
     for t in find_swings(p_my, k=k):
@@ -152,7 +187,7 @@ def key_moments(
                 minute=t,
                 p_before=float(p_my[t - 1]),
                 p_after=float(p_my[t]),
-                notes=describe(t, events, players, my_slot),
+                notes=describe(t, events, players, my_slot, aegis),
             )
         )
     return out

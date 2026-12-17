@@ -27,11 +27,36 @@ Checkpoint 2 — minimal version (2026-12-17)
   `uv run python scripts/train_winprob.py`. Results in DECISIONS D15–D16.
 - Key moments need a ≥5-point swing. Streamlit page verified with the real model.
 
+Model v2 (2026-12-17)
+- Added heroes-dead, networth-spread, level-6, item and draft-strength features; compared four
+  configurations on 10.9k matches (`scripts/compare_features.py`); chose state + draft,
+  unweighted (D18). App caches now refresh when the model or tables change.
+- Hero synergy/counter features built and tested; no signal at this data size, so not in the
+  default model (D19). Default retrained on 13.4k matches.
+
+15k crawl done (2026-12-17)
+- 15,002 kept in 1,920 STRATZ calls; 14,985 training-eligible (Crusader 7,016, Archon 7,136,
+  Guardian 785, Herald 48); 0 duplicates; 23 of my games usable.
+- Default model retrained (10,489 / 2,248 / 2,248): beats the baseline at every minute (all CIs
+  exclude 0); test AUC 0.660 / 0.716 / 0.813 / 0.883 / 0.910; ECE ≤ 0.031; ties STRATZ winRates
+  at 5–20 and beats it at 30–40. My 23 games: log loss 0.674 → 0.248 from minute 5 to 40.
+
 Data so far
 - My 7.42 games: 23 (OpenDota list); 19 parsed on STRATZ + 3 OpenDota-only = 22 usable.
 - Dev set: 27 Crusader matches from the feasibility run (not used for training).
 
+Model v3 (2026-12-17)
+- Learning curve flat beyond ~2.6k matches. Tried building types, match rank, latest-patch draft
+  stats and a 17-trial LightGBM search; only building types (replacing the mixed building
+  counts) kept, for correctness (D20). Roshan needs STRATZ playbackData: not tried.
+- Token re-added 21:45.
+
+Roshan (2026-12-17)
+- Per-minute inventories for all 15,005 matches (`scripts/enrich.py inventory`, 1,501 calls);
+  Aegis/Roshan features built and tested; no model gain even on Aegis rows (D21), so the default
+  stays `v3_norank`. Roshan kills and towers-vs-barracks now appear in key-moment notes.
+- The post-match job must also fetch inventories for new games (enrich runs mine first).
+
 Next
-- When the 15k crawl finishes: rebuild tables, retrain, retry hero columns (D15).
 - Checkpoint 3: Crusader benchmarks with Bayesian shrinkage, post-match job, patch-drift check
   (incl. second-seed crawl comparison), README.

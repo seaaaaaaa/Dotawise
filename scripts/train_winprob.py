@@ -1,7 +1,8 @@
 """Train and evaluate the win-probability models.
 
-uv run python scripts/train_winprob.py            # base features
-uv run python scripts/train_winprob.py --heroes   # + hero pick one-hots
+uv run python scripts/train_winprob.py                    # full: state + draft (default)
+uv run python scripts/train_winprob.py --features base    # the original 14 features
+uv run python scripts/compare_features.py                 # base vs state vs full, paired
 """
 
 from __future__ import annotations
@@ -9,16 +10,26 @@ from __future__ import annotations
 import argparse
 import logging
 
-from dotawise.pipeline import load_tables, summary_table, train
+from dotawise.pipeline import FEATURE_SETS, load_tables, summary_table, train
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--heroes", action="store_true")
     ap.add_argument("--n-boot", type=int, default=500)
+    ap.add_argument("--features", choices=FEATURE_SETS, default="v3_norank")
+    ap.add_argument("--weighted", action="store_true", help="weight rows 1/minutes per match")
+    ap.add_argument("--draft-patch", choices=("all", "latest"), default="all")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    meta = train(load_tables(), heroes=args.heroes, n_boot=args.n_boot)
+    meta = train(
+        load_tables(),
+        heroes=args.heroes,
+        n_boot=args.n_boot,
+        feature_set=args.features,
+        weighted=args.weighted,
+        draft_patch=args.draft_patch,
+    )
     print("matches:", meta["n_matches"], "rows:", meta["n_rows"])
     print("\nHeld-out test block (later matches):\n" + summary_table(meta))
     d = meta["test"]["lgbm_minus_baseline_logloss"]

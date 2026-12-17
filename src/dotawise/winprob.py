@@ -35,6 +35,24 @@ MONOTONE = {
     "nw_lead_rel": 1,
     "rad_towers_lost": -1,
     "dire_towers_lost": 1,
+    "rad_dead": -1,
+    "dire_dead": 1,
+    "dead_diff": -1,
+    "draft_wr": 1,
+    "rad_t_lost": -1,
+    "dire_t_lost": 1,
+    "rad_t4_lost": -1,
+    "dire_t4_lost": 1,
+    "rad_rax_lost": -1,
+    "dire_rax_lost": 1,
+    "rad_aegis": 1,
+    "dire_aegis": -1,
+    "aegis_diff": 1,
+    "rad_rosh": 1,
+    "dire_rosh": -1,
+    "rosh_diff": 1,
+    "draft_syn": 1,
+    "draft_counter": 1,
 }
 
 
@@ -88,8 +106,8 @@ class Baseline:
     def __init__(self) -> None:
         self.model = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
 
-    def fit(self, df: pl.DataFrame, y: np.ndarray) -> Baseline:
-        self.model.fit(baseline_matrix(df), y)
+    def fit(self, df: pl.DataFrame, y: np.ndarray, weight: np.ndarray | None = None) -> Baseline:
+        self.model.fit(baseline_matrix(df), y, logisticregression__sample_weight=weight)
         return self
 
     def predict(self, df: pl.DataFrame) -> np.ndarray:
@@ -116,6 +134,7 @@ class LGBMWinProb:
         }
         self.params["monotone_constraints"] = [MONOTONE.get(f, 0) for f in self.features]
         self.booster: lgb.Booster | None = None
+        self.draft: Any = None  # DraftStats fitted on training matches, when draft features used
 
     def _x(self, df: pl.DataFrame) -> np.ndarray:
         return df.select(self.features).to_numpy().astype(np.float64)
@@ -127,12 +146,16 @@ class LGBMWinProb:
         val_df: pl.DataFrame | None = None,
         val_y: np.ndarray | None = None,
         num_boost_round: int = 3000,
+        weight: np.ndarray | None = None,
+        val_weight: np.ndarray | None = None,
     ) -> LGBMWinProb:
-        dtrain = lgb.Dataset(self._x(df), y, feature_name=self.features, free_raw_data=False)
+        dtrain = lgb.Dataset(
+            self._x(df), y, weight=weight, feature_name=self.features, free_raw_data=False
+        )
         valid = []
         callbacks = []
         if val_df is not None and val_y is not None and val_df.height:
-            valid = [lgb.Dataset(self._x(val_df), val_y, reference=dtrain)]
+            valid = [lgb.Dataset(self._x(val_df), val_y, weight=val_weight, reference=dtrain)]
             callbacks = [lgb.early_stopping(100, verbose=False)]
         self.booster = lgb.train(
             self.params,

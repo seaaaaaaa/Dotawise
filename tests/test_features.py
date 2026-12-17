@@ -7,7 +7,7 @@ from pathlib import Path
 import polars as pl
 import pytest
 
-from dotawise.features import BASE_FEATURES, build_features
+from dotawise.features import ALL_STATE_FEATURES, build_features
 from dotawise.normalize import stratz_to_canonical
 
 FIX = Path(__file__).parent / "fixtures"
@@ -67,7 +67,7 @@ def test_future_events_do_not_leak(canon):
 
 def test_feature_columns_and_lags(canon):
     f = feats(canon)
-    assert f.columns == ["match_id", *BASE_FEATURES]
+    assert f.columns == ["match_id", *ALL_STATE_FEATURES]
     assert f.filter(pl.col("minute") < 3)["d_nw_3"].is_null().all()
     r = f.filter(pl.col("minute") == 10).row(0, named=True)
     r7 = f.filter(pl.col("minute") == 7).row(0, named=True)

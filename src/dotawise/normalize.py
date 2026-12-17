@@ -49,6 +49,34 @@ def constants() -> dict[str, dict[str, Any]]:
     }
 
 
+_LANES = {"top": 0, "mid": 1, "bot": 2}
+
+
+def od_building_npc(key: str) -> int | None:
+    """OpenDota building key -> STRATZ towerDeaths npcId (DECISIONS D20).
+
+    STRATZ: Radiant towers tier 1-3 = 16-24 (tier-major, top/mid/bot), tier 4 = 25; Dire 26-35;
+    fillers 36/37; Radiant barracks 38-43, Dire 44-49; Ancients 50/51. Mapped from 5 matches
+    parsed by both sources. Barracks order within a side is not certain, but only the category
+    (tower tier / barracks / ancient) is used."""
+    side = 0 if "goodguys" in key else 1 if "badguys" in key else None
+    if side is None:
+        return None
+    lane = next((v for k, v in _LANES.items() if key.endswith("_" + k)), None)
+    if "tower4" in key:
+        return 25 + 10 * side
+    for tier in (1, 2, 3):
+        if f"tower{tier}" in key and lane is not None:
+            return 16 + 10 * side + 3 * (tier - 1) + lane
+    if "rax" in key and lane is not None:
+        return 38 + 6 * side + (3 if "range" in key else 0) + lane
+    if "fort" in key:
+        return 50 + side
+    if "fillers" in key:
+        return 36 + side
+    return None
+
+
 def slot_index(player_slot: int | None, fallback: int) -> int:
     if player_slot is None:
         return fallback
@@ -219,8 +247,15 @@ def stratz_to_canonical(m: dict[str, Any], source: str = "stratz") -> Tables:
                     "kind": "death",
                     "x": d.get("positionX"),
                     "y": d.get("positionY"),
+                    # Seconds actually spent dead (buyback shortens it). Only "dead at minute t"
+                    # is derived from it, which is exact; time-left-to-respawn would leak buyback.
+                    "time_dead": d.get("timeDead"),
                 }
             )
+        # stats.level[i] = game time (s) at which level i+1 was reached.
+        for i, ts in enumerate(st.get("level") or []):
+            if ts is not None:
+                t["events"].append({**base, "time_s": int(ts), "kind": "level", "level": i + 1})
     if not any(e["kind"] == "death" for e in t["events"]):
         _deaths_from_kills(t, hero_slot)
     for td in m.get("towerDeaths") or []:
@@ -386,14 +421,14 @@ def opendota_to_canonical(m: dict[str, Any], game_version_id: int | None = None)
         _deaths_from_kills(t, hero_slot)
     for o in m.get("objectives") or []:
         key = str(o.get("key") or "")
-        if o.get("type") == "building_kill" and "tower" in key:
+        if o.get("type") == "building_kill" and ("goodguys" in key or "badguys" in key):
             t["events"].append(
                 {
                     "match_id": mid,
                     "time_s": int(o["time"]),
-                    "kind": "tower_lost",
+                    "kind": "tower_lost",  # any building, as in STRATZ towerDeaths (D20)
                     "is_radiant": "goodguys" in key,
-                    "npc_id": None,
+                    "npc_id": od_building_npc(key),
                 }
             )
     have_nw = all(p.get("networth_t") for p in ps)

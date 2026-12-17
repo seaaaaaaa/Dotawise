@@ -80,3 +80,50 @@ def test_key_moments_end_to_end():
     assert km[0].minute == 23
     assert round(km[0].delta, 2) == -0.2
     assert "fell from 50% to 30%" in km[0].headline()
+
+
+def test_roshan_and_building_notes():
+    import polars as pl
+
+    from dotawise.moments import describe
+
+    ps = pl.DataFrame(
+        [{"match_id": 1, "slot": i, "hero_id": 1 + i, "is_radiant": i < 5} for i in range(10)]
+    )
+    ev = pl.DataFrame(
+        [
+            {
+                "match_id": 1,
+                "time_s": 1190,
+                "kind": "tower_lost",
+                "is_radiant": False,
+                "npc_id": 27,
+            },
+            {
+                "match_id": 1,
+                "time_s": 1195,
+                "kind": "tower_lost",
+                "is_radiant": False,
+                "npc_id": 44,
+            },
+            {
+                "match_id": 1,
+                "time_s": 1196,
+                "kind": "tower_lost",
+                "is_radiant": False,
+                "npc_id": 37,
+            },
+            {"match_id": 1, "time_s": 1197, "kind": "tower_lost", "is_radiant": True, "npc_id": 16},
+        ]
+    )
+    aegis = pl.DataFrame(
+        {"match_id": [1, 1], "minute": [19, 20], "rad_rosh": [0, 0], "dire_rosh": [0, 1]}
+    )
+    notes = describe(20, ev, ps, my_slot=0, aegis=aegis)
+    assert "The enemy took Roshan (Aegis)." in notes
+    assert "Your team destroyed 1 tower." in notes
+    assert "Your team destroyed 1 barracks." in notes
+    assert "Your team lost 1 tower." in notes
+    assert not any("filler" in n or "2 towers" in n for n in notes)
+    # From the Dire player's side the same Roshan is "Your team".
+    assert "Your team took Roshan (Aegis)." in describe(20, ev, ps, my_slot=7, aegis=aegis)

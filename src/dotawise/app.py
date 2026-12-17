@@ -8,7 +8,7 @@ import plotly.graph_objects as go
 import polars as pl
 import streamlit as st
 
-from dotawise.config import MY_ACCOUNT_ID
+from dotawise.config import MY_ACCOUNT_ID, TABLES_DIR
 from dotawise.moments import key_moments, my_team_curve
 from dotawise.normalize import constants
 from dotawise.pipeline import latest_model_dir, load_tables, score_matches
@@ -18,9 +18,10 @@ st.set_page_config(page_title="Dotawise", layout="wide")
 
 
 @st.cache_resource
-def get_model():
+def get_model(name: str | None):
+    """Cached per model directory name, so a retrain (new LATEST) is picked up on refresh."""
     d = latest_model_dir()
-    if d is None:
+    if d is None or name is None:
         return None, None
     import json
 
@@ -28,8 +29,19 @@ def get_model():
 
 
 @st.cache_data
-def get_tables() -> dict[str, pl.DataFrame]:
+def get_tables(stamp: float) -> dict[str, pl.DataFrame]:
+    """Cached per tables modification time, so a rebuild is picked up on refresh."""
     return load_tables()
+
+
+def _model_name() -> str | None:
+    d = latest_model_dir()
+    return d.name if d else None
+
+
+def _tables_stamp() -> float:
+    f = TABLES_DIR / "matches.parquet"
+    return f.stat().st_mtime if f.exists() else 0.0
 
 
 def game_list(t: dict[str, pl.DataFrame]) -> pl.DataFrame:
@@ -59,8 +71,8 @@ def label(r: dict) -> str:
     return f"{when} · {r['hero']} · {res} · {r['duration_s'] // 60} min"
 
 
-model, meta = get_model()
-t = get_tables()
+model, meta = get_model(_model_name())
+t = get_tables(_tables_stamp())
 st.title("Dotawise")
 if model is None:
     st.warning("No trained model yet. Run `uv run python scripts/train_winprob.py`.")
@@ -86,7 +98,9 @@ p_my = my_team_curve(scored["p_radiant"].to_numpy(), bool(g["is_radiant"]))
 minutes = scored["minute"].to_numpy()
 ev = t["events"].filter(pl.col("match_id") == mid)
 pl_ = t["players"].filter(pl.col("match_id") == mid)
-moments = key_moments(p_my, ev, pl_, my_slot=g["slot"])
+ae = t.get("aegis_minute")
+ae = ae.filter(pl.col("match_id") == mid) if ae is not None else None
+moments = key_moments(p_my, ev, pl_, my_slot=g["slot"], aegis=ae)
 
 st.subheader(f"{g['hero']} — {'Win' if g['won'] else 'Loss'} ({g['duration_s'] // 60} min)")
 if g.get("source") == "opendota":
@@ -148,6 +162,20 @@ with st.expander("About the model"):
         f"on {n['val']:,}, tested on the {n['test']:,} most recent. Your games are never used "
         "for training."
     )
+    if meta.get("feature_set") in ("full", "pairs", "buildings", "v3_norank", "v3"):
+        st.write(
+            "At each minute it sees only what has happened so far: networth and XP leads and "
+            "their recent trend, kills, towers and barracks lost, heroes currently dead, the "
+            "richest heroes on each side, heroes with their ultimate (level 6), big items "
+            "finished, and draft strength "
+            "(hero win rates and how they scale into long games, learned from training matches)."
+            + (
+                " It also weighs hero pairings: allies that do better together, and heroes that "
+                "beat specific opponents, beyond what their own win rates predict."
+                if meta.get("feature_set") == "pairs"
+                else ""
+            )
+        )
     t20 = meta["test"]["lightgbm"].get("20", {})
     if "log_loss" in t20:
         st.write(

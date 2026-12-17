@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -12,11 +13,20 @@ import numpy as np
 import polars as pl
 
 from .config import MODELS_DIR, TABLES_DIR
-from .features import BASE_FEATURES, build_features, hero_columns
+from .draft import DRAFT_FEATURES, PAIR_FEATURES, DraftStats, out_of_fold
+from .features import (
+    BASE_FEATURES,
+    BUILDING_FEATURES,
+    STATE_FEATURES,
+    build_features,
+    hero_columns,
+)
+from .roshan import ROSHAN_FEATURES, add_roshan_features
 from .winprob import (
     BUCKETS,
     Baseline,
     LGBMWinProb,
+    Split,
     assert_disjoint,
     evaluate,
     paired_delta,
@@ -29,17 +39,56 @@ log = logging.getLogger(__name__)
 
 
 def load_tables(tables_dir: Path = TABLES_DIR) -> dict[str, pl.DataFrame]:
-    return {
+    t = {
         n: pl.read_parquet(tables_dir / f"{n}.parquet")
         for n in ("matches", "players", "team_minute", "player_minute", "events")
     }
+    aegis = tables_dir / "aegis_minute.parquet"
+    if aegis.exists():
+        t["aegis_minute"] = pl.read_parquet(aegis)
+    return t
 
 
-def features_for(t: dict[str, pl.DataFrame], match_ids: list[int], heroes: bool) -> pl.DataFrame:
+RANK_FEATURES = ["match_rank"]  # STRATZ average rank of the lobby (e.g. 32 = Crusader 2); pre-game
+_ALL_BUILDINGS = {"rad_towers_lost", "dire_towers_lost"}
+
+
+def feature_list(feature_set: str) -> list[str]:
+    """Named feature sets (DECISIONS D18-D20). Hero one-hots are added separately."""
+    base = list(BASE_FEATURES)
+    full = [*base, *STATE_FEATURES, *DRAFT_FEATURES]
+    # v3: buildings split by type instead of "all buildings lost", plus match rank.
+    v3_nr = [f for f in base if f not in _ALL_BUILDINGS] + [
+        *BUILDING_FEATURES,
+        *STATE_FEATURES,
+        *DRAFT_FEATURES,
+    ]
+    sets = {
+        "base": base,
+        "state": [*base, *STATE_FEATURES],
+        "full": full,
+        "pairs": [*full, *PAIR_FEATURES],
+        "buildings": [*full, *BUILDING_FEATURES],
+        "v3_norank": v3_nr,
+        "v3": [*v3_nr, *RANK_FEATURES],
+        "v4": [*v3_nr, *ROSHAN_FEATURES],  # + Aegis held / Roshan kills (D21)
+    }
+    return sets[feature_set]
+
+
+FEATURE_SETS = ("base", "state", "full", "pairs", "buildings", "v3_norank", "v3", "v4")
+
+
+def features_for(
+    t: dict[str, pl.DataFrame],
+    match_ids: list[int],
+    heroes: bool,
+    draft: pl.DataFrame | None = None,
+) -> pl.DataFrame:
     ids = pl.Series(match_ids, dtype=pl.Int64)
 
     def sub(df: pl.DataFrame) -> pl.DataFrame:
-        return df.filter(pl.col("match_id").is_in(ids)) if df.height else df
+        return df.filter(pl.col("match_id").is_in(ids.implode())) if df.height else df
 
     f = build_features(
         sub(t["team_minute"]),
@@ -49,7 +98,91 @@ def features_for(t: dict[str, pl.DataFrame], match_ids: list[int], heroes: bool)
         with_heroes=heroes,
     )
     y = t["matches"].select("match_id", pl.col("radiant_win").cast(pl.Int8).alias("y"))
-    return f.join(y, on="match_id", how="left")
+    f = f.join(y, on="match_id", how="left")
+    if draft is not None:
+        f = f.join(draft, on="match_id", how="left")
+    rank = t["matches"].select("match_id", pl.col("rank").cast(pl.Float64).alias("match_rank"))
+    f = f.join(rank, on="match_id", how="left")
+    a = t.get("aegis_minute")
+    if a is not None:
+        a = a.filter(pl.col("match_id").is_in(ids.implode()))
+    return add_roshan_features(f, a)
+
+
+def match_weights(df: pl.DataFrame) -> np.ndarray:
+    """1 / rows per match, so a 60-minute game counts as much as a 30-minute one."""
+    return (1.0 / df.select(pl.len().over("match_id"))["len"].cast(pl.Float64)).to_numpy()
+
+
+def _players_of(t: dict[str, pl.DataFrame], ids: list[int]) -> pl.DataFrame:
+    return t["players"].filter(pl.col("match_id").is_in(pl.Series(ids, dtype=pl.Int64).implode()))
+
+
+@dataclass
+class Prepared:
+    """Features and labels for one time split, ready to fit (shared by train and tuning)."""
+
+    matches: pl.DataFrame
+    split: Split
+    feats: list[str]
+    draft_stats: DraftStats | None
+    draft_frame: pl.DataFrame | None
+    my_ids: list[int]
+    tr: pl.DataFrame
+    ytr: np.ndarray
+    va: pl.DataFrame
+    yva: np.ndarray
+    te: pl.DataFrame
+    yte: np.ndarray
+
+
+def prepare(
+    t: dict[str, pl.DataFrame],
+    heroes: bool = False,
+    feature_set: str = "v3_norank",
+    draft_patch: str = "all",
+) -> Prepared:
+    assert feature_set in FEATURE_SETS, feature_set
+    m = t["matches"]
+    split = time_split(m)
+    mine = set(m.filter(pl.col("is_mine"))["match_id"].to_list())
+    assert_disjoint(split, mine)
+    all_ids = split.train + split.val + split.test
+    my_ids = m.filter(pl.col("is_mine") & pl.col("keep"))["match_id"].to_list()
+
+    assert draft_patch in ("all", "latest"), draft_patch
+    feats = feature_list(feature_set)
+    draft_stats: DraftStats | None = None
+    draft_frame: pl.DataFrame | None = None
+    if any(c in feats for c in DRAFT_FEATURES):
+        train_m = m.filter(
+            pl.col("match_id").is_in(pl.Series(split.train, dtype=pl.Int64).implode())
+        )
+        # "latest": hero statistics from the newest patch in the training block only, since hero
+        # strength shifts between patches (D20). Other training rows still get features from them.
+        stat_m = train_m
+        if draft_patch == "latest":
+            stat_m = train_m.filter(pl.col("game_version_id") == train_m["game_version_id"].max())
+        stat_ids = stat_m["match_id"].to_list()
+        stat_p = _players_of(t, stat_ids)
+        draft_stats = DraftStats().fit(stat_p, stat_m)
+        rest = sorted(set(split.train) - set(stat_ids)) + split.val + split.test + my_ids
+        draft_frame = pl.concat(
+            [
+                out_of_fold(stat_p, stat_m),  # a match never sees its own result
+                draft_stats.transform(_players_of(t, rest)),
+            ]
+        )
+    f = features_for(t, all_ids, heroes, draft_frame)
+    feats += hero_columns(f) if heroes else []
+
+    def part(ids: list[int]) -> tuple[pl.DataFrame, np.ndarray]:
+        d = f.filter(pl.col("match_id").is_in(pl.Series(ids, dtype=pl.Int64).implode()))
+        d = d.filter(pl.col("minute") >= 1)
+        return d, d["y"].to_numpy()
+
+    (tr, ytr), (va, yva), (te, yte) = part(split.train), part(split.val), part(split.test)
+    return Prepared(m, split, feats, draft_stats, draft_frame, my_ids, tr, ytr, va, yva, te, yte)
 
 
 def train(
@@ -57,40 +190,52 @@ def train(
     heroes: bool = False,
     out_root: Path = MODELS_DIR,
     n_boot: int = 500,
+    feature_set: str = "v3_norank",
+    weighted: bool = False,
+    save_model: bool = True,
+    draft_patch: str = "all",
+    params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    m = t["matches"]
-    split = time_split(m)
-    mine = set(m.filter(pl.col("is_mine"))["match_id"].to_list())
-    assert_disjoint(split, mine)
-    all_ids = split.train + split.val + split.test
-    f = features_for(t, all_ids, heroes)
-    feats = list(BASE_FEATURES) + (hero_columns(f) if heroes else [])
+    """Fit baseline + LightGBM, evaluate, and (by default) save and mark as LATEST.
 
-    def part(ids: list[int]) -> tuple[pl.DataFrame, np.ndarray]:
-        d = f.filter(pl.col("match_id").is_in(pl.Series(ids, dtype=pl.Int64)))
-        d = d.filter(pl.col("minute") >= 1)
-        return d, d["y"].to_numpy()
-
-    (tr, ytr), (va, yva), (te, yte) = part(split.train), part(split.val), part(split.test)
-    base = Baseline().fit(tr, ytr)
-    gbm = LGBMWinProb(features=feats).fit(tr, ytr, va, yva)
+    The returned meta also carries "_preds" (test-row predictions, not saved) for comparisons.
+    """
+    d = prepare(t, heroes=heroes, feature_set=feature_set, draft_patch=draft_patch)
+    m, split, feats, draft_stats, my_ids = d.matches, d.split, d.feats, d.draft_stats, d.my_ids
+    draft_frame = d.draft_frame
+    tr, ytr, va, yva, te, yte = d.tr, d.ytr, d.va, d.yva, d.te, d.yte
+    wtr = match_weights(tr) if weighted else None
+    wva = match_weights(va) if weighted else None
+    base = Baseline().fit(tr, ytr, weight=wtr)
+    gbm = LGBMWinProb(features=feats, params=params).fit(
+        tr, ytr, va, yva, weight=wtr, val_weight=wva
+    )
+    gbm.draft = draft_stats
     mins = te["minute"].to_numpy()
     pb, pg = base.predict(te), gbm.predict(te)
 
     # My held-out games: every parsed game that passes the quality filters.
-    my_ids = m.filter(pl.col("is_mine") & pl.col("keep"))["match_id"].to_list()
-    fm = features_for(t, my_ids, heroes).filter(pl.col("minute") >= 1) if my_ids else None
+    fm = (
+        features_for(t, my_ids, heroes, draft_frame).filter(pl.col("minute") >= 1)
+        if my_ids
+        else None
+    )
     if fm is not None and heroes:
         for c in feats:
             if c not in fm.columns:
                 fm = fm.with_columns(pl.lit(0).cast(pl.Int8).alias(c))
-    mine_eval = {}
+    mine_eval: dict[str, Any] = {}
+    mine_preds = None
     if fm is not None and fm.height:
         ym, mm = fm["y"].to_numpy(), fm["minute"].to_numpy()
+        pm_ = gbm.predict(fm)
+        mine_preds = fm.select("match_id", "minute").with_columns(
+            pl.Series("y", ym), pl.Series("p", pm_)
+        )
         mine_eval = {
             "n_matches": len(my_ids),
             "baseline": evaluate(ym, base.predict(fm), mm, n_boot=n_boot),
-            "lightgbm": evaluate(ym, gbm.predict(fm), mm, n_boot=n_boot),
+            "lightgbm": evaluate(ym, pm_, mm, n_boot=n_boot),
         }
 
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
@@ -99,10 +244,16 @@ def train(
         "created": stamp,
         "features": feats,
         "heroes": heroes,
+        "feature_set": feature_set,
+        "weighted": weighted,
+        "draft_patch": draft_patch,
+        "params": gbm.params,
         "n_matches": {"train": len(split.train), "val": len(split.val), "test": len(split.test)},
         "n_rows": {"train": tr.height, "val": va.height, "test": te.height},
         "boundaries": split.boundaries,
         "best_iteration": gbm.booster.best_iteration if gbm.booster else None,
+        # Model selection uses validation only; the test block is reported, never tuned on.
+        "val": {"lightgbm": evaluate(yva, gbm.predict(va), va["minute"].to_numpy(), n_boot=0)},
         "test": {
             "baseline": evaluate(yte, pb, mins, n_boot=n_boot),
             "lightgbm": evaluate(yte, pg, mins, n_boot=n_boot),
@@ -115,9 +266,14 @@ def train(
         "mine": mine_eval,
         "importance": gbm.importance(),
     }
-    save({"baseline": base, "lightgbm": gbm}, meta, out)
-    (out_root / "LATEST").write_text(out.name)
-    log.info("saved %s", out)
+    if save_model:
+        save({"baseline": base, "lightgbm": gbm}, meta, out)
+        (out_root / "LATEST").write_text(out.name)
+        log.info("saved %s", out)
+    meta["_preds"] = te.select("match_id", "minute").with_columns(
+        pl.Series("y", yte), pl.Series("p", pg)
+    )
+    meta["_preds_mine"] = mine_preds
     return meta
 
 
@@ -163,7 +319,9 @@ def score_matches(
 ) -> pl.DataFrame:
     """Per-minute P(Radiant win) for the given matches."""
     heroes = any(c.startswith("h") and c[1:].isdigit() for c in model.features)
-    f = features_for(t, match_ids, heroes)
+    draft = getattr(model, "draft", None)
+    dr = draft.transform(_players_of(t, match_ids)) if draft is not None else None
+    f = features_for(t, match_ids, heroes, dr)
     for c in model.features:
         if c not in f.columns:
             f = f.with_columns(pl.lit(0).cast(pl.Int8).alias(c))
