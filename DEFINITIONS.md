@@ -27,6 +27,9 @@
 - **My game**: a match whose players include account 1224782741. Never in win-prob training,
   validation or test.
 
+- **Calibration slope**: coefficient of logit(p) in a logistic fit of the result, per minute;
+  1 = right confidence, below 1 = overconfident, above 1 = underconfident.
+
 ## Time
 - **Minute m**: game clock 60·m s (horn = 0). Per-minute rows hold the **state at minute m**.
 - **Event at s counts from minute ⌈s/60⌉**: a kill at 61 s first appears in minute 2's features.
@@ -95,6 +98,15 @@
   probability of being behind is ≥ 80% **and** my own raw average is also behind. Otherwise
   "no clear gap yet".
 - **Habit score** (weekly chart): mean direction-adjusted z of my games that week (up = better).
+- **Habit effect** (D47): points of win chance per step of a measure (e.g. 1 fewer death before
+  10:00), from double machine learning on all kept player-games except mine, Herald to Immortal.
+  Adjusted for what is fixed before the game: rank, hero, position, side, patch, draft strength.
+  Signed so that positive = the measure's better direction goes with winning more. **Clear** =
+  95% interval (clustered by match) excludes 0. **Placebo** = the same estimate with the measure
+  shuffled. Measures after 10:00 are flagged: partly a result of the game going well.
+- **Estimated gain** of a practice goal: habit effect × (winners' average − my estimate) in
+  steps, only for clear effects. Focus and watch goals are ordered by it; a goal whose clear
+  effect is negative (support kill participation) is not offered. Shown when ≥ 0.5 points.
 - **Key-moment review**: each moment marked useful / not useful on the page; hit rate = useful /
   reviewed (latest verdict per moment), stored in data/reviews/key_moments.csv.
 
@@ -112,8 +124,9 @@
   matches can be sent for parsing: up to 3 per visit and 60 per hour across all visitors, 13 s
   apart.
 - **Warnings** (shown, never blocking): not normal/ranked All Pick; patch other than 7.42
-  (OpenDota patch 61); under 15 minutes; average rank (mean of the players' rank tiers) above
-  Archon.
+  (OpenDota patch 61); under 15 minutes; average rank (mean of the players' rank tiers) outside
+  the model's training ranks (`meta["medals"]`; Herald to Immortal since D46); at Divine, a note
+  that the first 10 minutes still lean toward the early leader.
 - **Notes for the next game**: role measures a full spread or more below winning Crusader
   players in this one game (as "From this game" on the Coach page). The table's "Below average"
   uses half a spread, so smaller gaps show there only.

@@ -194,9 +194,20 @@ def average_medal(raw: dict[str, Any]) -> str | None:
     return MEDALS[m - 1] if m else None
 
 
-def match_warnings(raw: dict[str, Any]) -> list[str]:
+def rank_span(medals: list[int] | tuple[int, ...]) -> str:
+    """'Herald to Immortal' for the medal numbers a model was trained on (meta["medals"])."""
+    ms = sorted(m for m in medals if 1 <= m <= len(MEDALS))
+    return f"{MEDALS[ms[0] - 1]} to {MEDALS[ms[-1] - 1]}" if ms else "Herald to Archon"
+
+
+def trained_medals(meta: dict[str, Any] | None) -> list[int]:
+    """Medal numbers in a model's training data; models from before D46 were Herald..Archon."""
+    return list((meta or {}).get("medals") or [1, 2, 3, 4])
+
+
+def match_warnings(raw: dict[str, Any], medals: list[int] | None = None) -> list[str]:
     """Ways this match differs from the games the model was trained and tested on. Shown above
-    the analysis; none of them blocks it."""
+    the analysis; none of them blocks it. `medals`: the model's training ranks (trained_medals)."""
     out = []
     if raw.get("game_mode") != OD_ALL_DRAFT or raw.get("lobby_type") not in OD_LOBBIES:
         out.append(
@@ -210,13 +221,17 @@ def match_warnings(raw: dict[str, Any]) -> list[str]:
         )
     if (raw.get("duration") or 0) < MIN_DURATION_S:
         out.append("Games under 15 minutes aren't in the training data.")
-    medal = average_medal(raw)
-    if medal is not None and medal not in MEDALS[:4]:
+    medals = medals or [1, 2, 3, 4]
+    num = average_medal_number(raw)
+    if num is not None and num not in medals:
         out.append(
-            f"The average rank here is {medal}. The model was trained on Herald to Archon games. "
-            "Tested on 13,000 Legend to Immortal games it was about as accurate from minute 20 "
-            "on, but in the first 10 minutes at Ancient and Divine it leans too far toward the "
-            "early leader."
+            f"The average rank here is {MEDALS[num - 1]}. The model was trained on "
+            f"{rank_span(medals)} games, so treat its estimates as rough."
+        )
+    elif num == 7 and 7 in medals:
+        out.append(
+            "At Divine the model still leans a little toward the early leader in the first "
+            "10 minutes; from minute 20 it is as accurate as at other ranks."
         )
     return out
 
@@ -506,6 +521,8 @@ __all__ = [
     "load_schema",
     "match_tables",
     "match_warnings",
+    "rank_span",
+    "trained_medals",
     "parse_candidates",
     "parse_account",
     "parse_match_id",

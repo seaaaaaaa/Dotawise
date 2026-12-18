@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from .config import MODELS_DIR, PATCH_IDS, TABLES_DIR
+from .config import HIGH_TABLES_DIR, MODELS_DIR, PATCH_IDS, TABLES_DIR
 from .draft import (
     DRAFT_FEATURES,
     DRAFT_T_FEATURES,
@@ -59,6 +59,27 @@ def load_tables(tables_dir: Path = TABLES_DIR) -> dict[str, pl.DataFrame]:
     return t
 
 
+def combine_tables(*sets: dict[str, pl.DataFrame]) -> dict[str, pl.DataFrame]:
+    """One table set from several collections (the main crawl and the Legend..Immortal one,
+    D46). Columns missing from one set are null there; a match may be in only one set."""
+    names = {n for s in sets for n in s}
+    out = {
+        n: pl.concat([s[n] for s in sets if n in s], how="diagonal_relaxed") for n in sorted(names)
+    }
+    ids = out["matches"]["match_id"]
+    if ids.n_unique() != ids.len():
+        raise AssertionError("a match is in more than one table set")
+    return out
+
+
+def load_all_tables() -> dict[str, pl.DataFrame]:
+    """Main tables plus the Legend..Immortal tables when they exist (D46)."""
+    t = load_tables()
+    if (HIGH_TABLES_DIR / "matches.parquet").exists():
+        t = combine_tables(t, load_tables(HIGH_TABLES_DIR))
+    return t
+
+
 RANK_FEATURES = ["match_rank"]  # STRATZ average rank of the lobby (e.g. 32 = Crusader 2); pre-game
 _ALL_BUILDINGS = {"rad_towers_lost", "dire_towers_lost"}
 
@@ -89,6 +110,8 @@ def feature_list(feature_set: str) -> list[str]:
         "v5_draftt": [*v3_nr, *DRAFT_T_FEATURES],
         # D22 default: lead trajectory + held Cheese/Rapier/Gem + dead-hero networth.
         "v5": [*v3_nr, *TRAJ_FEATURES, *INVENTORY_FEATURES, *DEAD_NW_FEATURES],
+        # D46: v5 plus the lobby's average rank, trained on every rank Herald..Immortal.
+        "v5_rank": [*v3_nr, *TRAJ_FEATURES, *INVENTORY_FEATURES, *DEAD_NW_FEATURES, *RANK_FEATURES],
         # D33 candidates: natural respawn time remaining, buyback on cooldown.
         "v6_respawn": [
             *v3_nr,
@@ -133,6 +156,7 @@ FEATURE_SETS = (
     "v3",
     "v4",
     "v5",
+    "v5_rank",
     "v5_inv",
     "v5_deadnw",
     "v5_traj",
@@ -262,8 +286,12 @@ def train(
     save_model: bool = True,
     draft_patch: str = "all",
     params: dict[str, Any] | None = None,
+    tables: str = "main",
 ) -> dict[str, Any]:
     """Fit baseline + LightGBM, evaluate, and (by default) save and mark as LATEST.
+
+    `tables` records which table sets `t` came from ("main", or "all" for load_all_tables), so
+    the test block can be rebuilt later (test_block).
 
     The returned meta also carries "_preds" (test-row predictions, not saved) for comparisons.
     """
@@ -315,6 +343,8 @@ def train(
         "patch_ids": list(PATCH_IDS),  # the page warns when the active patch differs (D24)
         "weighted": weighted,
         "draft_patch": draft_patch,
+        "tables": tables,
+        "medals": sorted(int(x) for x in m.filter(pl.col("keep"))["medal"].drop_nulls().unique()),
         "params": gbm.params,
         "n_matches": {"train": len(split.train), "val": len(split.val), "test": len(split.test)},
         "n_rows": {"train": tr.height, "val": va.height, "test": te.height},
@@ -343,6 +373,20 @@ def train(
     )
     meta["_preds_mine"] = mine_preds
     return meta
+
+
+def model_tables(meta: dict[str, Any]) -> dict[str, pl.DataFrame]:
+    """The table sets a model was trained on (meta["tables"]; older models: main only)."""
+    return load_all_tables() if meta.get("tables") == "all" else load_tables()
+
+
+def test_block(meta: dict[str, Any]) -> tuple[dict[str, pl.DataFrame], list[int]]:
+    """The model's tables and its held-out test matches, rebuilt with the same time split."""
+    t = model_tables(meta)
+    ids = time_split(t["matches"]).test
+    if len(ids) != meta["n_matches"]["test"]:
+        log.warning("test block has %d matches, model saw %d", len(ids), meta["n_matches"]["test"])
+    return t, ids
 
 
 def stratz_rows(

@@ -199,3 +199,56 @@ def test_this_game_notes_only_clear_misses():
     ]
     assert notes[1].target == "This game: 30:00; winners' average: 22:00."
     assert this_game_notes(rows, "offlane", k=1)[0].title == "Die less often before 10:00"
+
+
+def test_suggestions_order_by_estimated_gain():
+    from dotawise.coaching import suggestions
+
+    gaps = pl.DataFrame(
+        {
+            "metric": ["obs_10", "deaths_10", "sen_10"],
+            "label": ["observer wards by 10:00", "deaths before 10:00", "sentry wards by 10:00"],
+            "unit": ["wards", "deaths", "wards"],
+            "direction": [1, -1, 1],
+            "est": [1.0, 3.0, 1.0],
+            "peer": [3.0, 2.0, 2.0],
+            "my_raw": [1.0, 3.2, 0.8],
+            "z_est": [-2.0, 0.5, -1.5],
+            "p_behind": [0.95, 0.9, 0.93],
+            "n_games": [10, 10, 10],
+        }
+    )
+    plain = suggestions(gaps, "support")["focus"]
+    assert [f.title.split()[1] for f in plain][:1] == ["more"]  # biggest z gap first
+    eff = {
+        ("support", "deaths_10"): {"effect": 3.6, "clear": True, "late": False},
+        ("support", "obs_10"): {"effect": 0.2, "clear": True, "late": False},
+    }
+    ranked = suggestions(gaps, "support", effects=eff)["focus"]
+    assert ranked[0].title == "Die less often before 10:00" and ranked[0].gain == 3.6
+    assert "+3.6 points of win chance" in ranked[0].evidence
+    assert ranked[1].gain == 0.4 and "points of win chance" not in ranked[1].evidence  # < 0.5
+    assert ranked[2].gain is None
+
+
+def test_suggestions_leave_out_contradicted_goals():
+    from dotawise.coaching import suggestions
+
+    gaps = pl.DataFrame(
+        {
+            "metric": ["kp", "deaths_10"],
+            "label": ["kill participation", "deaths before 10:00"],
+            "unit": ["%", "deaths"],
+            "direction": [1, -1],
+            "est": [50.0, 3.0],
+            "peer": [60.0, 2.0],
+            "my_raw": [48.0, 3.2],
+            "z_est": [-2.0, 0.6],
+            "p_behind": [0.95, 0.9],
+            "n_games": [10, 10],
+        }
+    )
+    eff = {("support", "kp"): {"effect": -1.9, "clear": True, "late": True}}
+    titles = [f.title for f in suggestions(gaps, "support", effects=eff)["focus"]]
+    assert titles == ["Die less often before 10:00"]
+    assert len(suggestions(gaps, "support")["focus"]) == 2  # without estimates: unchanged

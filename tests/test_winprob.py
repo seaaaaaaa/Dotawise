@@ -138,3 +138,25 @@ def test_out_of_fold_never_predicts_a_match_it_trained_on(monkeypatch):
         pl.DataFrame({"m": df["match_id"], "p": p}).group_by("m").agg(pl.col("p").n_unique())
     )
     assert (per_match["p"] == 1).all()
+
+
+def test_rank_calibrator_fixes_overconfidence_in_one_rank_group():
+    from dotawise.winprob import RankCalibrator, calibration_slope
+
+    rng = np.random.default_rng(0)
+    n = 40000
+    rank = rng.choice([35.0, 75.0], n)
+    minute = rng.integers(1, 41, n).astype(float)
+    true_z = rng.normal(0, 1.2, n)
+    y = (rng.random(n) < 1 / (1 + np.exp(-true_z))).astype(int)
+    # The model is twice as confident as it should be in the 70s (Divine), right elsewhere.
+    pred_z = np.where(rank >= 70, 2.0 * true_z, true_z)
+    p = 1 / (1 + np.exp(-pred_z))
+    cal = RankCalibrator().fit(p, rank, minute, y)
+    q = cal.transform(p, rank, minute)
+    div = rank >= 70
+    assert calibration_slope(y[div], p[div]) < 0.6
+    assert abs(calibration_slope(y[div], q[div]) - 1) < 0.1
+    assert abs(calibration_slope(y[~div], q[~div]) - 1) < 0.1
+    assert np.allclose(cal.scale(np.array([np.nan]), np.array([10.0])),
+                       cal.scale(np.array([30.0]), np.array([10.0])))  # fmt: skip

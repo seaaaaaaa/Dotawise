@@ -634,3 +634,91 @@ after a parse finished. Two causes for the stale tick: the account's list was ke
   newest first, failures shown as Couldn't parse) and on my own account through the agent API
   with automatic requests off (11 Ready, 9 Not parsed), so no request was sent.
 
+
+## D46 — One win-probability model for every rank (2026-12-18)
+Asked for: make the ML side stand out. D41 found the Herald–Archon model overconfident in the
+first 10 minutes at Legend, Ancient and Divine (minute-5 calibration slope 0.76, 0.88, 0.58).
+- **Data**: main crawl (Herald–Archon, 14,985 kept matches) plus the Legend–Immortal collection
+  (13,069), combined by `pipeline.load_all_tables` (a match in both sets is an error). One
+  chronological split over all of them: 19,638 train, 4,208 validation, 4,208 test (from
+  11 Dec 09:55). The rank mix is similar in each block (test: 1,830 Herald–Archon, 551 Legend,
+  645 Ancient, 829 Divine, 353 Immortal). My games stay held out.
+- **Compared** (`scripts/rank_model.py`, same split, same test matches, paired bootstrap):
+  a Herald–Archon-only model (the old recipe), the same features trained on every rank, and
+  every rank plus the lobby's average rank as an input (`v5_rank`).
+
+  | Test log loss, every rank minus Herald–Archon only | min 5 | min 10 | min 20 | min 30 | min 40 |
+  |---|---|---|---|---|---|
+  | All ranks | −0.0018 [−0.0035, −0.0002] | −0.0014 | −0.0015 | −0.0008 | +0.0003 |
+  | Herald–Archon | −0.0001 [−0.0012, +0.0011] | −0.0012 | −0.0005 | −0.0007 | +0.0009 |
+  | Divine | −0.0066 [−0.0113, −0.0017] | −0.0018 | −0.0029 | −0.0040 | −0.0023 |
+  | Immortal | −0.0009 | −0.0008 | −0.0036 | −0.0001 | +0.0071 [−0.0013, +0.0155] |
+
+  Calibration slope at minute 5, old → every rank: Legend 0.76 → 0.91, Ancient 0.88 → 1.04,
+  Divine 0.58 → 0.72, Immortal 1.03 → 1.29 (353 matches, wide interval), Herald–Archon 0.96 →
+  0.98. Divine is still somewhat overconfident in the first 10 minutes, so the public page keeps
+  a mild note for Divine games.
+- **Rank as an input: rejected.** Against the every-rank model without it, log loss moved by
+  less than 0.005 at every rank and minute; only Herald–Archon at minute 5 (+0.0012, worse)
+  and Immortal at minute 10 (−0.0027, interval reaching 0) had intervals clear of zero. The
+  in-game state already carries what rank would add. The OpenDota rank estimate is still filled in
+  (`normalize.opendota_rank`: players' mean rank tier, 0.8 above STRATZ's rank on average with a
+  spread of 3.8 over 145 matches in both sources), and adding that noise changed nothing.
+- **Rank-aware recalibration: rejected.** A logistic recalibration of the logit by rank group
+  and minute (`winprob.RankCalibrator`, 10 parameters), fitted on the validation block, made the
+  test block worse (+0.002 to +0.005 log loss, significant at minutes 5–30) and pushed slopes
+  below 1: the validation block's calibration didn't carry over to the later test block.
+- **Missing inventory**: the Legend–Immortal tables have no inventory snapshots, so "inventory
+  unknown" could stand in for "high rank". With Cheese/Rapier/Gem set to unknown on the whole
+  test block (as on the public page), the every-rank model is within 0.0031 of the old model on
+  Herald–Archon at every minute, no interval excluding zero.
+- **Against STRATZ's curve** (`scripts/rank_check.py`, 1,808 test matches with a curve):
+  ours minus STRATZ −0.009 [−0.019, +0.001] at minute 5, −0.015 [−0.026, −0.004] at 10,
+  −0.013 [−0.024, −0.003] at 20, −0.015 [−0.027, −0.002] at 30, −0.049 [−0.070, −0.031] at 40.
+  By rank, minute 40 is significant for Herald–Archon (−0.035), Legend, Ancient and Divine;
+  minutes 10–30 only for Divine. Herald–Archon alone matches D36: only minute 40 is clear.
+  Public text states these numbers and nothing broader.
+- **Production**: `winprob_20261218_114552` (v5 features, every rank). `meta.json` records
+  `tables: "all"` and the medals, so the Model report, export and rank check rebuild the test
+  block from the right tables (`pipeline.test_block`); page text names the training ranks from
+  the metadata. The public page no longer warns for Legend–Immortal games.
+
+## D47 — Which habits go with winning: double machine learning (2026-12-18)
+Asked for: make the ML side stand out. The benchmark gaps (D23) say how far I am from winners,
+not which gaps matter; winners die less partly because they are winning, so the gaps alone
+can't rank practice goals.
+- **Method** (`src/dotawise/impact.py`, `scripts/habit_effects.py`): partially linear double ML
+  (Chernozhukov et al. 2018) per role and measure: won = θ·measure + g(X) + e, measure = m(X) + v.
+  X = what is fixed before the game: rank, position, side, hero, patch, draft strength (out of
+  fold, from the player's side). g and m are LightGBM models fitted out of fold (5 folds grouped
+  by match, so teammates and opponents never straddle folds); θ is the slope of the result's
+  residual on the measure's residual, with standard errors clustered by match. Game state at
+  10:00 is deliberately not in X: it is partly caused by the deaths and lane results being
+  measured, so adjusting for it would hide them (a "bad control").
+- **Data**: 280,540 player-games in 28,054 matches, Herald to Immortal, my games excluded.
+- **Checks**: unadjusted slope next to the adjusted one; a placebo (measure shuffled) for every
+  estimate, all within ±0.3 points; the older and newer half of the games estimated separately,
+  within 1.5 points of each other (mid last hits at 10:00 the widest: 7.1 vs 5.6). Simulated data with a known effect and a confounder
+  (tests/test_impact.py): the adjusted estimate recovers the effect, the unadjusted one doesn't.
+- **Results** (points of win chance per step, 95% interval; * = measured after 10:00):
+
+  | Role | Biggest | Others |
+  |---|---|---|
+  | Support | 1 fewer death before 10:00: +3.6 [3.4, 3.8] | 1 more observer by 10:00 +0.6 [0.3, 0.8]; 1 more sentry by 10:00 +0.3 [0.1, 0.5]; first observer 1 min earlier +0.1; key item 5 min sooner* +1.5; 10 points more kill participation* −1.9 [−2.1, −1.7] |
+  | Offlane | 500 more XP of lead at 10:00: +6.2 [5.9, 6.4] | 10 more last hits of lead +5.7; 1 fewer death before 10:00 +4.3; key item 5 min sooner* +4.2 |
+  | Mid | 10 more last hits at 10:00: +6.3 [5.9, 6.7] | last-hit lead +5.7; 1 fewer death before 10:00 +5.5; XP lead +4.5 |
+  | Carry | key item 5 min sooner*: +6.8 [6.2, 7.5] | 10 more last hits at 10:00 +6.7; last-hit lead +5.8; 1 fewer death before 10:00 +5.1 |
+
+  Key-item timing grows most with adjustment (carry +2.1 unadjusted → +6.8): which item a hero
+  buys, and how long it takes, depends on the hero, so the raw slope mixes heroes.
+- **Support kill participation goes the other way**: a larger share of the team's kills goes
+  with winning less. That is mostly arithmetic: when the team gets few kills, a support is in
+  most of them. Measures whose clear effect is negative are not offered as goals.
+- **In the app**: focus and watch goals are ordered by estimated gain = effect × gap in steps
+  (only for clear effects), with a sentence when it is at least 0.5 points ("In similar games
+  (same rank, hero and draft strength), a gap this size went with about +2.4 points of win
+  chance."), flagged when the measure is from after 10:00. The Model report shows the table with
+  naive, placebo and halves. Effects are estimated across every rank, adjusted for rank.
+- **What it isn't**: adjusted association, not proof of cause. It does not adjust for a player's
+  other skills (someone who dies less may also position better in fights), and later measures
+  are partly results of winning. The page says so.

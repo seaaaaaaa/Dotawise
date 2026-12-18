@@ -212,3 +212,15 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
 - `SharedOpenDota.queue_parses`/`drain`/`asked`, `public.parse_candidates`, status in
   `recent_games`. 7 new tests (187 in total).
 
+
+## Every-rank model and habit effects (2026-12-18)
+- **One model for every rank** (D46): trained on the main crawl plus the Legend–Immortal
+  collection (28,054 matches, one time split). Early overconfidence above Archon mostly fixed
+  (minute-5 calibration slope Legend 0.76 → 0.91, Ancient 0.88 → 1.04, Divine 0.58 → 0.72), no
+  significant change for Herald–Archon. Rank as an input and a rank-aware recalibration were
+  tested and rejected. `scripts/rank_model.py`, `scripts/rank_check.py` (now per-rank STRATZ
+  comparison), `pipeline.load_all_tables`/`test_block`, `normalize.opendota_rank`.
+- **Habit effects** (D47): double machine learning per role and measure on 280,540
+  player-games; placebo and time-half checks. Practice goals on Coach and Habits are ordered by
+  estimated win-chance gain; goals the estimates contradict (support kill participation) are
+  left out. Model report shows both. `src/dotawise/impact.py`, `scripts/habit_effects.py`.

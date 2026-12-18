@@ -2,6 +2,7 @@
 
 uv run python scripts/train_winprob.py                    # full: state + draft (default)
 uv run python scripts/train_winprob.py --features base    # the original 14 features
+uv run python scripts/train_winprob.py --all-ranks --features v5_rank   # every rank (D46)
 uv run python scripts/compare_features.py                 # base vs state vs full, paired
 """
 
@@ -10,7 +11,7 @@ from __future__ import annotations
 import argparse
 import logging
 
-from dotawise.pipeline import FEATURE_SETS, load_tables, summary_table, train
+from dotawise.pipeline import FEATURE_SETS, load_all_tables, load_tables, summary_table, train
 
 
 def main() -> None:
@@ -20,15 +21,19 @@ def main() -> None:
     ap.add_argument("--features", choices=FEATURE_SETS, default="v5")
     ap.add_argument("--weighted", action="store_true", help="weight rows 1/minutes per match")
     ap.add_argument("--draft-patch", choices=("all", "latest"), default="all")
+    ap.add_argument(
+        "--all-ranks", action="store_true", help="add the Legend..Immortal tables (D46)"
+    )
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     meta = train(
-        load_tables(),
+        load_all_tables() if args.all_ranks else load_tables(),
         heroes=args.heroes,
         n_boot=args.n_boot,
         feature_set=args.features,
         weighted=args.weighted,
         draft_patch=args.draft_patch,
+        tables="all" if args.all_ranks else "main",
     )
     print("matches:", meta["n_matches"], "rows:", meta["n_rows"])
     print("\nHeld-out test block (later matches):\n" + summary_table(meta))

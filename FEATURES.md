@@ -37,7 +37,14 @@ requires identical rows, and injects a future event to check it appears only fro
 | `rad_t4_lost`, `dire_t4_lost` | tier-4 towers ≤ 60t | npcId 25 / 35 |
 | `rad_rax_lost`, `dire_rax_lost` | barracks ≤ 60t | npcId 38–43 / 44–49 |
 
-`match_rank` (lobby average rank, pre-game) is computed but not in the default model (no gain).
+`match_rank` (lobby average rank, pre-game) is computed but not in the default model: no gain in
+the Herald–Archon model (D20), and none in the every-rank model either (feature set `v5_rank`,
+D46). For OpenDota matches it is the players' mean rank tier, rounded (`normalize.opendota_rank`).
+
+**Training ranks** (D46): the production model is trained on every rank, Herald to Immortal
+(main crawl plus the Legend–Immortal collection, one time split). The Legend–Immortal tables have
+no inventory snapshots, so `cheese_diff`, `rapier_diff` and `gem_diff` are null (unknown) there,
+as on OpenDota data.
 
 **Draft features** (`full` and later; `src/dotawise/draft.py`):
 

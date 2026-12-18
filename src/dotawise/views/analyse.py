@@ -16,7 +16,7 @@ import polars as pl
 import requests
 import streamlit as st
 
-from dotawise.appdata import get_model, get_opendota, get_rank_bench, get_schema
+from dotawise.appdata import get_effects, get_model, get_opendota, get_rank_bench, get_schema
 from dotawise.coaching import curve_facts, game_story, game_vs_winners, this_game_notes
 from dotawise.moments import key_moments, my_team_curve
 from dotawise.patch import model_warning
@@ -39,7 +39,9 @@ from dotawise.public import (
     parse_candidates,
     parse_match_id,
     players_of,
+    rank_span,
     recent_games,
+    trained_medals,
 )
 from dotawise.ui import show_game, show_turning_points, show_ward_map
 
@@ -290,7 +292,7 @@ st.caption(
     + (f" · average rank {medal}" if medal else "")
     + " · data from OpenDota"
 )
-for w in match_warnings(raw):
+for w in match_warnings(raw, trained_medals(meta)):
     st.warning(w, icon=":material/warning:")
 if (warn := model_warning(meta)) is not None:
     st.warning(warn)
@@ -332,7 +334,7 @@ else:
         f"who won on {me.hero} this patch (or in the role, when there are too few on this hero). "
         '"About average" means within half the usual spread among those players.' + why
     )
-    notes = this_game_notes(rows, role, {"key_item_min": item})
+    notes = this_game_notes(rows, role, {"key_item_min": item}, effects=get_effects())
     if notes:
         with st.container(border=True):
             st.markdown(":material/sports_esports: **Notes for the next game**")
@@ -371,16 +373,18 @@ with st.expander("How this page works", icon=":material/help:"):
     n = meta["n_matches"]
     st.markdown(
         "**Win chance.** A LightGBM model estimates each team's chance of winning at every "
-        f"minute. It was trained on {n['train']:,} patch 7.42 matches from Herald to Archon and "
+        f"minute. It was trained on {n['train']:,} patch 7.42 matches from "
+        f"{rank_span(trained_medals(meta))} and "
         f"tested on the {n['test']:,} most recent. At each minute it sees only what has happened "
         "so far: networth and XP leads and their trend, kills, buildings, heroes currently dead, "
         "big items, Roshan and the draft."
     )
     st.markdown(
         "**OpenDota data.** The model was trained on another data source. Scored on the same "
-        "149 test matches read from OpenDota, its accuracy was unchanged (within 0.003 log loss "
-        "at every minute; details on the Model report page). OpenDota doesn't record inventories "
-        "or exact level-up times, so the Aegis is not tracked and level 6 is worked out from XP."
+        "149 test matches read from OpenDota, the earlier Herald–Archon model's accuracy was "
+        "unchanged (within 0.003 log loss at every minute; details on the Model report page). "
+        "OpenDota doesn't record inventories or exact level-up times, so the Aegis is not "
+        "tracked and level 6 is worked out from XP."
     )
     st.markdown(
         "**Comparison with winning players.** Each measure is set against players who won on "

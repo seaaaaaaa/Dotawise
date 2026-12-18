@@ -52,7 +52,15 @@ def test_average_medal_and_warnings():
     turbo = {**crus, "game_mode": 23, "patch": 60, "duration": 600}
     assert len(match_warnings(turbo)) == 3
     divine = {**base, "players": [{"rank_tier": 75}] * 10}
-    assert "Divine" in match_warnings(divine)[0]
+    assert "Divine" in match_warnings(divine)[0]  # Herald..Archon model: outside its ranks
+    assert "Herald to Archon" in match_warnings(divine)[0]
+    every = list(range(1, 9))
+    assert "early leader" in match_warnings(divine, every)[0]  # every-rank model: a mild note
+    assert match_warnings(crus, every) == []
+    from dotawise.public import rank_span, trained_medals
+
+    assert rank_span(every) == "Herald to Immortal"
+    assert trained_medals({}) == [1, 2, 3, 4] and trained_medals({"medals": every}) == every
 
 
 def test_schema_round_trip_and_match_tables(tmp_path, raw):

@@ -125,3 +125,12 @@ def test_states_not_deltas(both):
     s, _ = both
     for h, v in per_hero(s, "lh").items():
         assert np.all(np.diff(v[~np.isnan(v)]) >= 0), h  # running totals never decrease
+
+
+def test_opendota_rank_is_mean_tier_on_stratz_scale():
+    from dotawise.normalize import opendota_rank
+
+    players = [{"rank_tier": t} for t in (31, 33, 35, None, 85)]
+    assert opendota_rank({"players": players}) == round((31 + 33 + 35 + 80) / 4)
+    assert opendota_rank({"players": [{"rank_tier": None}]}) is None
+    assert opendota_rank({}) is None

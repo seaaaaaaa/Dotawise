@@ -6,7 +6,7 @@ A personal post-match coach for Dota 2. After each game it shows:
 
 1. **A short read of the game** in plain sentences (start, comeback or slip, when it was
    decided, the biggest turning point) and **win chance, minute by minute,** from a model
-   trained on 15,000 matches from the same patch.
+   trained on 28,000 matches from the same patch, every rank from Herald to Immortal.
 2. **The three key moments** where the game turned, with what happened around each one
    (fights, buildings, Roshan, big items), and **what moved the model**: the swing split into
    gold, XP, dead heroes, buildings, draft and so on with exact TreeSHAP values that add up to
@@ -18,7 +18,8 @@ A personal post-match coach for Dota 2. After each game it shows:
    stage of the game, with my own wards on top.
 4. **Suggestions for the next games** on that hero: focus (clear gaps), worth watching (likely
    gaps), keep doing (clear strengths) and notes from this game, each a target with the winners'
-   average and how sure the estimate is.
+   average and how sure the estimate is, ordered by how much each gap is worth in win chance
+   (double machine learning, adjusted for rank, hero and draft).
 5. **A Habits page** for suggestions that hold across heroes, per role, with the weekly trend of
    my three biggest support/offlane gaps next to my win rate.
 
@@ -28,24 +29,50 @@ It's built for one player (Crusader, support/offlane, about 13 All Draft games a
 
 ## Results
 
-**Win-probability model** (LightGBM, v5). The test set is the 2,248 most recent matches,
-never used for training or model selection:
+**Win-probability model** (LightGBM, v5), trained on every rank from Herald to Immortal (D46).
+The test set is the 4,208 most recent matches, never used for training or model selection:
 
 | Minute | Log loss | Brier | AUC | Calibration error | Logistic baseline log loss | STRATZ's model vs ours, same matches |
 |---|---|---|---|---|---|---|
-| 5 | 0.647 | 0.228 | 0.669 | 0.019 | 0.664 | 0.647 vs 0.648 |
-| 10 | 0.615 | 0.214 | 0.719 | 0.028 | 0.629 | 0.616 vs 0.610 |
-| 20 | 0.524 | 0.176 | 0.814 | 0.028 | 0.541 | 0.531 vs 0.523 |
-| 30 | 0.424 | 0.139 | 0.885 | 0.017 | 0.440 | 0.449 vs 0.438 |
-| 40 | 0.372 | 0.119 | 0.913 | 0.013 | 0.402 | 0.431 vs 0.390 |
+| 5 | 0.652 | 0.230 | 0.660 | 0.011 | 0.667 | 0.660 vs 0.652 |
+| 10 | 0.618 | 0.215 | 0.716 | 0.015 | 0.629 | 0.623 vs 0.607 |
+| 20 | 0.513 | 0.172 | 0.823 | 0.009 | 0.529 | 0.527 vs 0.513 |
+| 30 | 0.417 | 0.136 | 0.888 | 0.009 | 0.431 | 0.432 vs 0.417 |
+| 40 | 0.391 | 0.127 | 0.903 | 0.021 | 0.416 | 0.427 vs 0.377 |
 
 - It beats the baseline at every minute; all paired 95% bootstrap intervals exclude zero.
-- It beats STRATZ's own win-rate curve at minute 40 (paired difference −0.041 log loss, 95%
-  interval −0.071 to −0.012), on the 926 test matches where STRATZ publishes that curve.
-- Read from OpenDota instead of STRATZ (149 test matches, D37), accuracy is unchanged within
-  0.003 log loss at every minute, so the model can score matches from either source.
-- On my own 23 games, which are always held out, log loss falls from 0.66 at minute 5 to 0.25
+- Against STRATZ's own win-rate curve, on the 1,808 test matches where STRATZ publishes it, the
+  paired log-loss difference is −0.015 at minute 10 (95% interval −0.026 to −0.004), −0.013 at
+  20, −0.015 at 30 and −0.049 at 40 (−0.070 to −0.031); at minute 5 the interval includes zero.
+  By rank, the minute-40 difference holds for Herald–Archon, Legend, Ancient and Divine; at
+  minutes 10–30 it comes from Divine (−0.03 to −0.04); for Herald–Archon alone the intervals at
+  minutes 5–30 include zero.
+- Read from OpenDota instead of STRATZ (149 test matches, D37, measured with the earlier
+  Herald–Archon model), accuracy was unchanged within 0.003 log loss at every minute, so the
+  model can score matches from either source.
+- On my own 23 games, which are always held out, log loss falls from 0.69 at minute 5 to 0.24
   at minute 40.
+
+**One model for every rank (D46).** The earlier model, trained on Herald–Archon only, was
+overconfident in the first 10 minutes at Legend, Ancient and Divine (D41). Trained on both
+collections (28,054 matches) with one time split, and compared with a Herald–Archon-only model
+on the same split and the same test matches, early calibration moves toward the ideal slope of 1
+(minute 5: Legend 0.76 → 0.91, Ancient 0.88 → 1.04, Divine 0.58 → 0.72), Divine log loss at
+minute 5 improves by 0.007 (interval excludes zero), and Herald–Archon shows no significant
+change at any minute. Divine stays a little overconfident early; Immortal (353 test matches) is
+0.007 worse at minute 40, an interval that includes zero. Giving the model the lobby's rank as an input added nothing, and
+a rank-aware recalibration fitted on validation made the test results worse; both rejected.
+
+**Which habits go with winning (D47).** The benchmarks say how far I am from winners, not which
+gaps matter. Double machine learning (LightGBM nuisance models, cross-fitted by match, standard
+errors clustered by match) estimates, per role and measure, the change in win chance per step
+after adjusting for rank, hero, position, side, patch and draft strength. On 280,540
+player-games: for supports, one fewer death before 10:00 goes with +3.6 points of win chance
+(95% interval 3.4–3.8) and one more observer by 10:00 with +0.6 (0.3–0.8); for carries, ten
+more last hits at 10:00 with +6.7. Placebos (measure shuffled) are all within ±0.3 points and
+the older and newer halves agree. Support kill participation goes the other way (−1.9 per 10
+points), mostly because a support is in most of the few kills of a losing team. Practice goals
+are ordered by these estimates times my gap, and a goal they contradict is not offered.
 
 What moved the needle (each tested on validation, then confirmed on test; see DECISIONS):
 
@@ -60,8 +87,8 @@ sample weighting, rank, latest-patch-only draft stats, hyperparameter search, Ro
 features, monotone constraints off, bagging, blending.
 
 **What the model relies on** (TreeSHAP on the test block, share of mean |contribution|): the
-gold lead stays at 45–48% all game; the draft falls from 28% at minute 5 to 9% at minute 40;
-buildings rise from 1% to 19%. A key moment such as "57:00, win chance 50% → 81%" comes with
+gold lead stays at 46–57% all game; the draft falls from 30% at minute 5 to 10% at minute 40;
+buildings rise from 2% to 21%. A key moment such as "57:00, win chance 50% → 81%" comes with
 "Gold lead +19, Heroes dead right now +6, XP and levels +3" (D28).
 
 The app's **Model report** page shows all of this live from the latest model: the test table
@@ -127,7 +154,10 @@ uv run python scripts/sync_me.py              # my games (STRATZ, OpenDota fallb
 uv run python scripts/crawl.py --target 5000  # training matches (resumable; --status)
 uv run python scripts/enrich.py inventory     # per-minute inventories (Aegis, items)
 uv run python scripts/build_tables.py
-uv run python scripts/train_winprob.py        # prints the evaluation tables
+uv run python scripts/train_winprob.py --all-ranks   # every rank (D46); prints the evaluation tables
+uv run python scripts/rank_model.py           # every-rank vs Herald–Archon model, by rank (D46)
+uv run python scripts/rank_check.py           # per-rank accuracy, calibration, STRATZ comparison
+uv run python scripts/habit_effects.py        # which habits go with winning (double ML, D47)
 uv run streamlit run src/dotawise/app.py
 ```
 
@@ -175,7 +205,7 @@ uv run ruff check . && uv run ruff format --check .
 
 | Path | What |
 |---|---|
-| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `foundation` (TabPFN), `roles`, `benchmarks`, `wards` (ward map), `progress`, `report`, `patch`, `public` (OpenDota demo), `app` + `views/` (Coach, Habits, Analyse a match, Model report) |
+| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `foundation` (TabPFN), `roles`, `benchmarks`, `wards` (ward map), `impact` (habit effects, double ML), `progress`, `report`, `patch`, `public` (OpenDota demo), `app` + `views/` (Coach, Habits, Analyse a match, Model report) |
 | `scripts/` | Thin command-line entry points |
 | `deploy/` | Hosted demo: entry point, pinned requirements, bundle URL and checksum |
 | `tests/` | pytest, including leakage tests and a real-match fixture |
@@ -189,13 +219,16 @@ uv run ruff check . && uv run ruff format --check .
 - **Sampling.** The crawl starts from my games, so the training set leans toward my region and
   my players' network. That suits coaching me, but it isn't a random sample of Dota. A second
   crawl seeded from random Crusader matches checks this (see "Second-seed check" below).
-- **Bracket.** The model is trained on Herald–Archon and benchmarks use Crusader only.
-  Ranked and normal games are mixed, and STRATZ's average-rank field is the only bracket signal.
+- **Bracket.** The model is trained on every rank; my benchmarks use Crusader only (the public
+  page compares at the match's rank). Ranked and normal games are mixed, and STRATZ's
+  average-rank field is the only bracket signal. The Legend–Immortal tables have no inventory
+  snapshots, so Cheese, Rapier and Gem are unknown there.
 - **Correlation, not cause.** Key moments mark where win chance moved; any of the ten players
   can move it. Benchmarks compare with players who won, and winning games produce some of
   these numbers (winners die less partly because they're winning). A gap is a prompt to look
-  at a habit, not proof that it lost games. The weekly chart tracks habits; it doesn't show
-  that the coach changed results.
+  at a habit, not proof that it lost games. The habit estimates (D47) adjust for what is fixed
+  before the game, not for a player's other skills, so they are adjusted associations, not
+  proof of cause. The weekly chart tracks habits; it doesn't show that the coach changed results.
 - **Small samples.** I have 23 games on this patch across 14 heroes. Shrinkage keeps the claims
   honest but makes them slow to appear.
 - **Missing data.** No ally positions over time (that would need replay playback data), so there's
@@ -235,14 +268,14 @@ main crawl knew, and no match is shared with the main crawl.
 The main crawl is a Southeast Asian, mostly normal-lobby sample, as expected. Even so, the
 model, which never saw these matches, scores about as well on them:
 
-| Minute | Log loss, second seed [95% CI] | Log loss, main test | AUC, second seed | AUC, main test |
+| Minute | Log loss, second seed [95% CI] | Log loss, own test | AUC, second seed | AUC, own test |
 |---|---|---|---|---|
-| 5 | 0.643 [0.626, 0.660] | 0.647 | 0.683 | 0.669 |
-| 10 | 0.607 [0.589, 0.628] | 0.615 | 0.734 | 0.719 |
-| 20 | 0.524 [0.497, 0.554] | 0.524 | 0.817 | 0.814 |
-| 30 | 0.427 [0.400, 0.453] | 0.424 | 0.883 | 0.885 |
-| 40 | 0.399 [0.365, 0.433] | 0.372 | 0.896 | 0.913 |
+| 5 | 0.642 [0.628, 0.658] | 0.652 | 0.683 | 0.660 |
+| 10 | 0.606 [0.589, 0.624] | 0.618 | 0.736 | 0.716 |
+| 20 | 0.523 [0.496, 0.551] | 0.513 | 0.818 | 0.823 |
+| 30 | 0.426 [0.398, 0.453] | 0.417 | 0.883 | 0.888 |
+| 40 | 0.397 [0.363, 0.429] | 0.391 | 0.898 | 0.903 |
 
-Only at minute 40 is it somewhat worse, where the interval still overlaps. The win-probability
+At every minute the own-test value is inside the second seed's interval (every-rank model, D46). The win-probability
 model transfers to other regions. The benchmarks, which compare against SEA Crusader players,
 describe my own server, which is the comparison I want.

@@ -326,6 +326,14 @@ _LOBBY = {0: "UNRANKED", 7: "RANKED"}
 _MODE = {22: "ALL_PICK_RANKED", 1: "ALL_PICK", 23: "TURBO"}
 
 
+def opendota_rank(m: dict[str, Any]) -> int | None:
+    """Lobby rank on STRATZ's scale (32 = Crusader 2, 80 = Immortal) from the players' OpenDota
+    rank tiers: their mean, rounded. On 145 matches in both sources it was 0.8 above STRATZ's
+    rank on average, spread 3.8 (D46). None when no player shows a rank."""
+    tiers = [min(int(p["rank_tier"]), 80) for p in m.get("players") or [] if p.get("rank_tier")]
+    return int(round(sum(tiers) / len(tiers))) if tiers else None
+
+
 def opendota_to_canonical(m: dict[str, Any], game_version_id: int | None = None) -> Tables:
     c = constants()
     t = _empty()
@@ -344,7 +352,7 @@ def opendota_to_canonical(m: dict[str, Any], game_version_id: int | None = None)
             "game_version_id": game_version_id,
             "lobby_type": _LOBBY.get(m.get("lobby_type"), str(m.get("lobby_type"))),
             "game_mode": _MODE.get(m.get("game_mode"), str(m.get("game_mode"))),
-            "rank": None,
+            "rank": opendota_rank(m),
             "bracket": None,
             "region_id": m.get("region"),
             "radiant_win": m.get("radiant_win"),

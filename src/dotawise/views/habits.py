@@ -11,9 +11,16 @@ import plotly.graph_objects as go
 import polars as pl
 import streamlit as st
 
-from dotawise.appdata import get_bench
+from dotawise.appdata import get_bench, get_effects
 from dotawise.benchmarks import rank_gaps
-from dotawise.coaching import FOCUS_P, MAX_SUGGESTIONS, focus_from_gap, suggestions
+from dotawise.coaching import (
+    FOCUS_P,
+    MAX_SUGGESTIONS,
+    by_gain,
+    contradicted,
+    focus_from_gap,
+    suggestions,
+)
 from dotawise.progress import top_habit_gaps, weekly
 from dotawise.ui import show_suggestions
 
@@ -42,6 +49,7 @@ if per_role.height == 0:
 stats = {r["role_group"]: r for r in per_role.iter_rows(named=True)}
 roles = list(stats)
 gaps = {role: bench.gaps(mine, role, None) for role in roles}
+effects = get_effects()
 
 # ---------------------------------------------------------------- top focus across roles
 st.subheader("Top focus across your roles", icon=":material/flag:", anchor=False)
@@ -57,11 +65,17 @@ if top.height == 0:
         icon=":material/check_circle:",
     )
 else:
-    for r in top.sort("_worse", descending=True).head(MAX_SUGGESTIONS).to_dicts():
-        f = focus_from_gap(r, r["role"])
+    goals = [
+        (focus_from_gap(r, r["role"], effects=effects), r["role"])
+        for r in top.sort("_worse", descending=True).to_dicts()
+        if not contradicted(r, r["role"], effects)
+    ]
+    order = by_gain([f for f, _ in goals])
+    role_of = {id(f): role for f, role in goals}
+    for f in order[:MAX_SUGGESTIONS]:
         st.info(
             f"{f.target}\n\n{f.evidence}",
-            title=f"{f.title} ({r['role']})",
+            title=f"{f.title} ({role_of[id(f)]})",
             icon=":material/flag:",
         )
 
@@ -81,7 +95,7 @@ with st.grid(3):
     st.metric("Win rate", f"{s['win_rate']:.0f}%", border=True)
     st.metric("Heroes played", s["heroes"], border=True)
 
-show_suggestions(suggestions(gaps[role], role), f"across your {role} games")
+show_suggestions(suggestions(gaps[role], role, effects=effects), f"across your {role} games")
 
 with st.expander(f"All {role} measures, with uncertainty", icon=":material/tune:"):
     st.caption(

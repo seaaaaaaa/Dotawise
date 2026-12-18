@@ -15,6 +15,7 @@ RAW_DIR = DATA_DIR / "raw"
 STRATZ_RAW = RAW_DIR / "stratz"
 OPENDOTA_RAW = RAW_DIR / "opendota"
 TABLES_DIR = DATA_DIR / "tables"
+HIGH_TABLES_DIR = DATA_DIR / "high_rank" / "tables"  # Legend..Immortal collection (D41)
 MODELS_DIR = DATA_DIR / "models"
 STATE_DB = DATA_DIR / "crawl_state.sqlite"
 LOG_DIR = DATA_DIR / "logs"

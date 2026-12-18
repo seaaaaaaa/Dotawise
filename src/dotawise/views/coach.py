@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 import streamlit as st
 
-from dotawise.appdata import get_bench, get_model, get_tables
+from dotawise.appdata import get_bench, get_effects, get_model, get_tables
 from dotawise.coaching import (
     curve_facts,
     game_story,
@@ -26,6 +26,7 @@ from dotawise.moments import key_moments, my_team_curve
 from dotawise.normalize import constants
 from dotawise.patch import model_warning
 from dotawise.pipeline import score_and_explain
+from dotawise.public import rank_span, trained_medals
 from dotawise.ui import (
     HABITS_PAGE,
     show_game,
@@ -134,9 +135,9 @@ else:
     item = gaps.filter(pl.col("metric") == "key_item_min")["label"]
     item_label = {"key_item_min": item[0]} if item.len() else None
     show_suggestions(
-        suggestions(gaps, role, g["hero"]),
+        suggestions(gaps, role, g["hero"], effects=get_effects()),
         f"on {g['hero']}",
-        this_game_notes(mrow, role, item_label),
+        this_game_notes(mrow, role, item_label, effects=get_effects()),
     )
     st.page_link(HABITS_PAGE, label="Habits across all your heroes", icon=":material/checklist:")
 
@@ -196,7 +197,8 @@ with st.expander("How this page works", icon=":material/help:"):
     n = meta["n_matches"]
     st.markdown(
         "**Win chance.** A LightGBM model estimates your team's chance of winning at each "
-        f"minute. It was trained on {n['train']:,} earlier 7.42 matches (Herald–Archon), "
+        f"minute. It was trained on {n['train']:,} earlier 7.42 matches "
+        f"({rank_span(trained_medals(meta))}), "
         f"early-stopped on {n['val']:,} and tested on the {n['test']:,} most recent; your games "
         "are never used for training. At each minute it sees only what has happened so far: "
         "networth and XP leads and their trend, kills, buildings, heroes currently dead, big "

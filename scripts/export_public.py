@@ -19,18 +19,21 @@ import json
 import shutil
 from pathlib import Path
 
-import polars as pl
-
 from dotawise.benchmarks import Benchmarks, fit_by_medal
-from dotawise.config import DATA_DIR
+from dotawise.config import DATA_DIR, HIGH_TABLES_DIR
 from dotawise.explain import reliance_by_minute
-from dotawise.pipeline import latest_model_dir, load_tables, model_frame
+from dotawise.pipeline import latest_model_dir, load_tables, model_frame, test_block
 from dotawise.public import save_schema, write_bundle_archive
 from dotawise.winprob import load
 
-HIGH_TABLES = DATA_DIR / "high_rank" / "tables"
-
-REPORTS = ("bias_check.json", "opendota_check.json", "stratz_paired.json", "tabpfn_benchmark.json")
+REPORTS = (
+    "bias_check.json",
+    "opendota_check.json",
+    "stratz_paired.json",
+    "tabpfn_benchmark.json",
+    "rank_model.json",
+    "habit_effects.parquet",
+)
 
 
 def main() -> None:
@@ -51,7 +54,8 @@ def main() -> None:
     t = load_tables()
     save_schema(t, out / "public" / "schema")
     Benchmarks().fit(t).save(out / "public" / "benchmarks")
-    sets = [t] + ([load_tables(HIGH_TABLES)] if (HIGH_TABLES / "matches.parquet").exists() else [])
+    high = HIGH_TABLES_DIR / "matches.parquet"
+    sets = [t] + ([load_tables(HIGH_TABLES_DIR)] if high.exists() else [])
     for med, b in fit_by_medal(*sets).items():
         b.save(out / "public" / "benchmarks" / "by_medal" / str(med))
         print(f"benchmark medal {med}: {b.n_matches:,} matches")
@@ -62,10 +66,8 @@ def main() -> None:
         if (DATA_DIR / "reports" / f).exists():
             shutil.copy(DATA_DIR / "reports" / f, rep / f)
     model = load(d)
-    n_test = json.loads((d / "meta.json").read_text())["n_matches"]["test"]
-    m = t["matches"].filter(pl.col("keep") & ~pl.col("is_mine")).sort("start_time")
-    ids = m["match_id"].tail(n_test).to_list()  # the test block, as on the Model report page
-    rel = reliance_by_minute(model, model_frame(t, model, ids))
+    mt, ids = test_block(json.loads((d / "meta.json").read_text()))  # as on the Model report
+    rel = reliance_by_minute(model, model_frame(mt, model, ids))
     for target in (rep, DATA_DIR / "reports"):
         rel.write_parquet(target / f"reliance_{d.name}.parquet")
 

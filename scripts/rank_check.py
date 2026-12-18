@@ -1,4 +1,4 @@
-"""How the current model does above Archon, by medal (DECISIONS D41).
+"""How the current model does at each rank (DECISIONS D41, D46).
 
     DOTAWISE_DATA_DIR=data/high_rank DOTAWISE_MEDALS=5,6,7,8 uv run python scripts/build_tables.py
     uv run python scripts/rank_check.py
@@ -17,39 +17,22 @@ OpenDota data (D37 found that costs at most 0.003).
 
 from __future__ import annotations
 
-import inspect
 import json
 
-import numpy as np
 import polars as pl
-from sklearn.linear_model import LogisticRegression
 
-from dotawise.config import DATA_DIR
-from dotawise.pipeline import latest_model_dir, load_tables, score_matches
-from dotawise.winprob import BUCKETS, evaluate, load
-
-HIGH_TABLES = DATA_DIR / "high_rank" / "tables"
-NAMES = {5: "Legend", 6: "Ancient", 7: "Divine", 8: "Immortal"}
-# Unpenalised fit; scikit-learn 1.10 replaced `C` with `alpha` (= 1 / C), 1.9 has only `C`.
-WEAK = (
-    {"alpha": 1e-6} if "alpha" in inspect.signature(LogisticRegression).parameters else {"C": 1e6}
+from dotawise.config import DATA_DIR, HIGH_TABLES_DIR
+from dotawise.pipeline import (
+    latest_model_dir,
+    load_tables,
+    score_matches,
+    stratz_benchmark,
+    test_block,
 )
+from dotawise.winprob import BUCKETS, evaluate, load, slope_ci
+from dotawise.winprob import calibration_slope as slope
 
-
-def slope(y: np.ndarray, p: np.ndarray) -> float:
-    """Calibration slope: coefficient of logit(p) in a logistic fit of y."""
-    z = np.log(np.clip(p, 1e-6, 1 - 1e-6) / np.clip(1 - p, 1e-6, 1)).reshape(-1, 1)
-    return float(LogisticRegression(**WEAK).fit(z, y).coef_[0, 0])
-
-
-def slope_ci(y: np.ndarray, p: np.ndarray, n_boot: int = 200, seed: int = 0) -> list[float]:
-    rng = np.random.default_rng(seed)
-    s = []
-    for _ in range(n_boot):
-        i = rng.integers(0, len(y), len(y))
-        if len(set(y[i].tolist())) == 2:
-            s.append(slope(y[i], p[i]))
-    return [float(np.percentile(s, 2.5)), float(np.percentile(s, 97.5))]
+NAMES = {5: "Legend", 6: "Ancient", 7: "Divine", 8: "Immortal"}
 
 
 def group_metrics(sc: pl.DataFrame) -> dict[str, dict]:
@@ -76,24 +59,46 @@ def main() -> None:
     model = load(d)
     meta = json.loads((d / "meta.json").read_text())
 
-    main_t = load_tables()
-    n_test = meta["n_matches"]["test"]
-    m = main_t["matches"].filter(pl.col("keep") & ~pl.col("is_mine")).sort("start_time")
-    groups: dict[str, dict] = {
-        "Herald–Archon (test block)": group_metrics(
+    groups: dict[str, dict] = {}
+    counts: dict[str, int] = {}
+    stratz: dict[str, dict] = {}
+    if meta.get("tables") == "all":
+        # Trained on every rank (D46): only the model's own test block is unseen, at every rank.
+        t, ids = test_block(meta)
+        sc = scored(t, model, ids)
+        for med, name in {4: "Herald–Archon", **NAMES}.items():
+            g = sc.filter(pl.col("medal") <= 4) if med == 4 else sc.filter(pl.col("medal") == med)
+            counts[name] = int(g["match_id"].n_unique())
+            if g.height:
+                groups[name] = group_metrics(g)
+                # STRATZ's own curve on the same matches, where it is published (D36 rule:
+                # only a paired difference whose interval excludes 0 supports a claim).
+                sz = stratz_benchmark(t["matches"], g, g["p_radiant"].to_numpy(), n_boot=1000)
+                if sz:
+                    stratz[name] = {
+                        "n": sz["stratz"]["5"]["n"] if "5" in sz["stratz"] else None,
+                        "stratz": {b: v["log_loss"]["value"] for b, v in sz["stratz"].items()
+                                   if "log_loss" in v},
+                        "ours": {b: v["log_loss"]["value"] for b, v in sz["lightgbm"].items()
+                                 if "log_loss" in v},
+                        "ours_minus_stratz": sz["lgbm_minus_stratz"]["log_loss"],
+                    }  # fmt: skip
+    else:
+        main_t = load_tables()
+        n_test = meta["n_matches"]["test"]
+        m = main_t["matches"].filter(pl.col("keep") & ~pl.col("is_mine")).sort("start_time")
+        groups["Herald–Archon (test block)"] = group_metrics(
             scored(main_t, model, m["match_id"].tail(n_test).to_list())
         )
-    }
-    counts = {"Herald–Archon (test block)": n_test}
-
-    t = load_tables(HIGH_TABLES)
-    hm = t["matches"].filter(pl.col("keep") & pl.col("medal").is_in(list(NAMES)))
-    sc = scored(t, model, hm["match_id"].to_list())
-    for med, name in NAMES.items():
-        g = sc.filter(pl.col("medal") == med)
-        counts[name] = int(hm.filter(pl.col("medal") == med).height)
-        if g.height:
-            groups[name] = group_metrics(g)
+        counts["Herald–Archon (test block)"] = n_test
+        t = load_tables(HIGH_TABLES_DIR)
+        hm = t["matches"].filter(pl.col("keep") & pl.col("medal").is_in(list(NAMES)))
+        sc = scored(t, model, hm["match_id"].to_list())
+        for med, name in NAMES.items():
+            g = sc.filter(pl.col("medal") == med)
+            counts[name] = int(hm.filter(pl.col("medal") == med).height)
+            if g.height:
+                groups[name] = group_metrics(g)
 
     def cell(ev: dict, b: int, k: str, ci: bool = True) -> str:
         r = ev.get(str(b), {})
@@ -115,7 +120,13 @@ def main() -> None:
             print(f"| {name} | {counts[name]:,} | "
                   + " | ".join(cell(ev, b, k, ci) for b in BUCKETS) + " |")  # fmt: skip
 
-    out = {"model_dir": d.name, "counts": counts, "groups": groups}
+    for name, sz in stratz.items():
+        print(f"\nSTRATZ's curve vs ours, {name} ({sz['n']} matches with a curve), log loss:")
+        for b, r in sz["ours_minus_stratz"].items():
+            ci = f"[{r['ci'][0]:+.4f}, {r['ci'][1]:+.4f}]"
+            print(f"  min {b}: STRATZ {sz['stratz'][b]:.3f}, ours {sz['ours'][b]:.3f}, "
+                  f"ours - STRATZ {r['delta']:+.4f} {ci}")  # fmt: skip
+    out = {"model_dir": d.name, "counts": counts, "groups": groups, "stratz": stratz}
     dest = DATA_DIR / "reports" / "rank_check.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(out, indent=2))

@@ -17,6 +17,7 @@ import polars as pl
 
 from .benchmarks import METRICS, ROLE_METRICS, rank_gaps, rank_strengths
 from .explain import MIN_DRIVER_PTS
+from .impact import gain_points
 
 # Feature group -> phrase that reads inside a sentence ("mostly from the gold lead").
 PLAIN: dict[str, str] = {
@@ -159,6 +160,7 @@ class Focus:
     title: str
     target: str
     evidence: str
+    gain: float | None = None  # estimated win-chance points from closing the gap (D47)
 
 
 def _fmt(unit: str, v: float) -> str:
@@ -195,7 +197,26 @@ def _peers(role: str, hero: str | None) -> str:
     )
 
 
-def focus_from_gap(r: dict[str, Any], role: str, hero: str | None = None) -> Focus:
+Effects = dict[tuple[str, str], dict[str, Any]]  # (role, metric) -> habit_effects row (D47)
+MIN_GAIN_PTS = 0.5  # smaller estimated gains are not worth a sentence
+
+
+def worth_sentence(gain: float | None, late: bool) -> str:
+    """'Worth about +2.4 points of win chance ...' from impact.gain_points (None: no sentence)."""
+    if gain is None or gain < MIN_GAIN_PTS:
+        return ""
+    text = (
+        f" In similar games (same rank, hero and draft strength), a gap this size went with "
+        f"about {gain:+.1f} points of win chance."
+    )
+    if late:
+        text += " Measured after 10:00, so it is partly a result of how the game went."
+    return text
+
+
+def focus_from_gap(
+    r: dict[str, Any], role: str, hero: str | None = None, effects: Effects | None = None
+) -> Focus:
     """One practice goal from a benchmark gap row (see Benchmarks.gaps / biggest_gap)."""
     met, unit = r["metric"], r["unit"]
     title = _TITLES.get(met, f"Improve your {r['label']}")
@@ -211,11 +232,26 @@ def focus_from_gap(r: dict[str, Any], role: str, hero: str | None = None) -> Foc
         target += " Key item: the big item winners on each hero most often finish first."
     n = int(r["n_games"])
     games = {0: "your games in this role", 1: "your one game"}.get(n, f"{n} of your games")
+    gain = gain_points(r, effects, role) if effects else None
+    late = bool((effects or {}).get((role, met), {}).get("late", False))
     evidence = (
         f"Based on {games}, about {r['p_behind']:.0%} likely to be a real gap rather than "
-        "noise. A habit to practise, not a verdict on any one game."
+        f"noise.{worth_sentence(gain, late)} A habit to practise, not a verdict on any one game."
     )
-    return Focus(title, target, evidence)
+    return Focus(title, target, evidence, gain)
+
+
+def contradicted(r: dict[str, Any], role: str, effects: Effects | None) -> bool:
+    """The habit estimate says doing better on this measure goes with winning LESS (a clear
+    negative effect, e.g. support kill participation, D47): not offered as a goal."""
+    e = (effects or {}).get((role, r["metric"]))
+    return bool(e and e["clear"] and e["effect"] < 0)
+
+
+def by_gain(focus: list[Focus]) -> list[Focus]:
+    """Largest estimated gain first. A goal without a clear estimate counts as 0, so it comes
+    after positive gains and before negative ones; ties keep the benchmark order."""
+    return sorted(focus, key=lambda f: -(f.gain if f.gain is not None else 0.0))
 
 
 def strength_from_row(r: dict[str, Any], role: str, hero: str | None = None) -> Focus:
@@ -233,21 +269,27 @@ def strength_from_row(r: dict[str, Any], role: str, hero: str | None = None) -> 
 
 
 def suggestions(
-    gaps: pl.DataFrame, role: str, hero: str | None = None, k: int = MAX_SUGGESTIONS
+    gaps: pl.DataFrame,
+    role: str,
+    hero: str | None = None,
+    k: int = MAX_SUGGESTIONS,
+    effects: Effects | None = None,
 ) -> dict[str, list[Focus]]:
     """Up to k practice goals per tier from Benchmarks.gaps rows.
 
     "focus": >= FOCUS_P likely behind; "watch": WATCH_P to FOCUS_P; "keep": >= FOCUS_P likely
-    ahead. All three use the shrunk estimates, so one unusual game can't create an entry.
+    ahead. All three use the shrunk estimates, so one unusual game can't create an entry. With
+    `effects` (D47), focus and watch goals are ordered by estimated win-chance gain, and a
+    measure whose estimate points the other way is left out.
     """
+
+    def goals(rows: pl.DataFrame) -> list[Focus]:
+        keep = [r for r in rows.to_dicts() if not contradicted(r, role, effects)]
+        return by_gain([focus_from_gap(r, role, hero, effects) for r in keep])[:k]
+
     return {
-        "focus": [
-            focus_from_gap(r, role, hero) for r in rank_gaps(gaps, FOCUS_P).head(k).to_dicts()
-        ],
-        "watch": [
-            focus_from_gap(r, role, hero)
-            for r in rank_gaps(gaps, WATCH_P, FOCUS_P).head(k).to_dicts()
-        ],
+        "focus": goals(rank_gaps(gaps, FOCUS_P)),
+        "watch": goals(rank_gaps(gaps, WATCH_P, FOCUS_P)),
         "keep": [
             strength_from_row(r, role, hero)
             for r in rank_strengths(gaps, FOCUS_P).head(k).to_dicts()
@@ -263,8 +305,10 @@ def this_game_notes(
     role: str,
     labels: dict[str, str] | None = None,
     k: int = MAX_SUGGESTIONS,
+    effects: Effects | None = None,
 ) -> list[Focus]:
     """Role measures where this one game was clearly worse than winners (>= THIS_GAME_Z spreads).
+    Measures the habit estimates contradict (D47) are left out.
 
     A single game is noisy, so these are notes for the next game, not habits; habits come from the
     shrunk estimates in `suggestions`.
@@ -275,6 +319,8 @@ def this_game_notes(
     for met in ROLE_METRICS.get(role, []):
         r = by.get(met)
         if r is None or r["x"] is None or r["z"] is None or np.isnan(r["z"]):
+            continue
+        if contradicted({"metric": met}, role, effects):
             continue
         label, unit, direction = METRICS[met]
         worse = -direction * r["z"]

@@ -8,9 +8,11 @@ import plotly.graph_objects as go
 import polars as pl
 import streamlit as st
 
+from dotawise.appdata import get_effects_table
 from dotawise.config import DATA_DIR
 from dotawise.explain import reliance_by_minute
-from dotawise.pipeline import latest_model_dir, load_tables, model_frame
+from dotawise.impact import STEP_WORDS
+from dotawise.pipeline import latest_model_dir, model_frame, test_block
 from dotawise.winprob import load
 
 BUCKETS = ("5", "10", "20", "30", "40")
@@ -35,7 +37,18 @@ EXPERIMENTS = [
     ("More data (2.6k → 10.5k training matches)", "AUC change ≤ 0.005", "learning curve", "D20"),
     ("TabPFN v2 foundation model, alone or blended", "−0.002 to +0.006, none significant better", "benchmark only", "D29"),  # noqa: E501
     ("TabPFN tuned: stacking on LightGBM, recalibration, 16 prompts, top-20 features", "best on validation; on test −0.001 to +0.007, none better", "rejected", "D30"),  # noqa: E501
+    ("Train on every rank, Herald to Immortal (28k matches)", "Divine −0.007 at min 5; Herald–Archon no significant change", "kept", "D46"),  # noqa: E501
+    ("Lobby rank as an input, every-rank model", "≈ 0 at every rank", "rejected", "D46"),
+    ("Rank-aware recalibration fitted on validation", "+0.002 to +0.005 (worse)", "rejected", "D46"),  # noqa: E501
 ]  # fmt: skip
+
+
+def paired_new_minus_current(res: dict) -> dict:
+    """Every-rank model minus Herald–Archon model, from rank_model.json deltas."""
+    d = res["deltas"]
+    if "all_ranks_minus_current" in d:
+        return d["all_ranks_minus_current"]
+    return d.get("rank_input_minus_current", {})
 
 
 @st.cache_resource
@@ -50,9 +63,7 @@ def reliance(name: str) -> pl.DataFrame:
     if saved.exists():
         return pl.read_parquet(saved)
     model, meta = get(name)
-    t = load_tables()
-    m = t["matches"].filter(pl.col("keep") & ~pl.col("is_mine")).sort("start_time")
-    ids = m["match_id"].tail(meta["n_matches"]["test"]).to_list()  # the test block
+    t, ids = test_block(meta)
     return reliance_by_minute(model, model_frame(t, model, ids))
 
 
@@ -182,6 +193,94 @@ st.dataframe(
 )  # fmt: skip
 st.caption("Each idea chosen on validation data, then confirmed on test with paired bootstrap; "
            "details and intervals in DECISIONS.md.")  # fmt: skip
+
+st.markdown("#### Every rank: one model from Herald to Immortal")
+rm_file = DATA_DIR / "reports" / "rank_model.json"
+if rm_file.exists():
+    rm = json.loads(rm_file.read_text())
+    st.write(
+        "Trained on Herald to Archon only, the model was overconfident early in higher brackets "
+        "(D41). Both versions below are trained on the same time split and scored on the same "
+        "test matches; only the training ranks differ. Calibration slope: 1 means the model is "
+        "as confident as it should be, below 1 overconfident, above 1 underconfident."
+    )
+    rrows = []
+    for gname, res in rm["groups"].items():
+        if gname == "All ranks":
+            continue
+        cur, new = res["models"]["current"], res["models"]["all_ranks"]
+        dd = paired_new_minus_current(res)
+        row: dict[str, object] = {"Rank": gname, "Test matches": res["n_matches"]}
+        for b in ("5", "10", "40"):
+            row[f"Slope, min {b}"] = (
+                f"{cur[b]['slope']['value']:.2f} → {new[b]['slope']['value']:.2f}"
+                if "slope" in cur.get(b, {}) and "slope" in new.get(b, {})
+                else "–"
+            )
+        for b in ("5", "40"):
+            r = dd.get(b)
+            row[f"Log loss change, min {b}"] = (
+                f"{r['delta']:+.4f} [{r['ci'][0]:+.4f}, {r['ci'][1]:+.4f}]" if r else "–"
+            )
+        rrows.append(row)
+    st.dataframe(
+        pl.DataFrame(rrows),
+        hide_index=True,
+        width="stretch",
+        alt="Calibration and log loss by rank, Herald-to-Archon model against every-rank model",
+    )
+    st.caption(
+        "Log loss change: every-rank model minus Herald–Archon model, paired over matches, 95% "
+        "interval; negative is better. Giving the model the lobby's rank as an input added "
+        "nothing on top, and a rank-aware recalibration fitted on validation made test results "
+        "worse, so neither is used (D46)."
+    )
+else:
+    st.info("Run `scripts/rank_model.py`.")
+
+st.markdown("#### Which habits go with winning, after adjusting for rank and draft")
+eff = get_effects_table()
+if eff is not None:
+    st.write(
+        "The benchmarks show how far a player is from winners, not which gaps matter: winners "
+        "die less partly because they are winning. For each role and measure, double machine "
+        "learning compares players in the same rank, on the same hero and position, side, "
+        "patch and draft strength: two LightGBM models predict the result and the measure from "
+        "those facts (out of fold, grouped by match), and the effect is the slope between what "
+        "they leave unexplained. Points of win chance per change, 95% interval clustered by "
+        "match. The practice goals on the Coach and Habits pages are ordered by these."
+    )
+    show = eff.sort(["role", "effect"], descending=[False, True]).select(
+        pl.col("role").str.to_titlecase().alias("Role"),
+        pl.col("metric").replace_strict(STEP_WORDS).alias("Change"),
+        pl.format(
+            "{} [{}, {}]",
+            pl.col("effect").round(1),
+            pl.col("lo").round(1),
+            pl.col("hi").round(1),
+        ).alias("Adjusted effect [95%]"),
+        pl.col("naive").round(1).alias("Unadjusted"),
+        pl.col("placebo").round(1).alias("Placebo"),
+        pl.format("{} / {}", pl.col("effect_older").round(1), pl.col("effect_newer").round(1))
+        .alias("Older / newer half"),
+        pl.when(pl.col("late")).then(pl.lit("after 10:00")).otherwise(pl.lit("by 10:00"))
+        .alias("Measured"),
+    )  # fmt: skip
+    st.dataframe(
+        show,
+        hide_index=True,
+        width="stretch",
+        alt="Estimated win-chance effect of each habit by role, adjusted for rank, hero and draft",
+    )
+    st.caption(
+        f"{eff['n_matches'].max():,} matches, Herald to Immortal, my games excluded. Placebo: "
+        "the same estimate with the measure shuffled, which should be about 0. This adjusts "
+        "for what is fixed before the game, not for a player's other skills, and measures "
+        "taken after 10:00 are partly a result of the game going well, so these are estimates "
+        "of what goes with winning in similar games, not proof of cause (D47)."
+    )
+else:
+    st.info("Run `scripts/habit_effects.py`.")
 
 st.markdown("#### Sampling bias: an independently seeded crawl")
 bias_file = DATA_DIR / "reports" / "bias_check.json"

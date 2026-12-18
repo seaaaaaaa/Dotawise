@@ -9,12 +9,12 @@ import polars as pl
 import streamlit as st
 
 from .benchmarks import Benchmarks, medal_counts, nearest_medal, rank_medals
-from .config import DATA_DIR, MY_ACCOUNT_ID, PUBLIC, TABLES_DIR
+from .config import DATA_DIR, HIGH_TABLES_DIR, MY_ACCOUNT_ID, PUBLIC, TABLES_DIR
 from .pipeline import latest_model_dir, load_tables
 from .public import BENCH_DIR, RANK_BENCH_DIR, SharedOpenDota, load_schema
 from .winprob import load
 
-HIGH_TABLES = DATA_DIR / "high_rank" / "tables"  # Legend+ collection (D41)
+HIGH_TABLES = HIGH_TABLES_DIR  # Legend+ collection (D41)
 
 
 @st.cache_resource
@@ -120,3 +120,25 @@ def get_peer_bench() -> Benchmarks:
 
 def get_schema() -> dict[str, pl.DataFrame]:
     return _schema(0.0 if PUBLIC else tables_stamp())
+
+
+# ---------------------------------------------------------------- habit effects (D47)
+EFFECTS_FILE = DATA_DIR / "reports" / "habit_effects.parquet"
+
+
+@st.cache_data
+def _effects(stamp: float) -> pl.DataFrame | None:
+    return pl.read_parquet(EFFECTS_FILE) if EFFECTS_FILE.exists() else None
+
+
+def get_effects_table() -> pl.DataFrame | None:
+    """scripts/habit_effects.py output (one row per role and measure), or None."""
+    return _effects(EFFECTS_FILE.stat().st_mtime if EFFECTS_FILE.exists() else 0.0)
+
+
+def get_effects() -> dict[tuple[str, str], dict[str, Any]]:
+    """(role, metric) -> effect row, for coaching.suggestions(effects=...)."""
+    t = get_effects_table()
+    if t is None:
+        return {}
+    return {(r["role"], r["metric"]): r for r in t.iter_rows(named=True)}

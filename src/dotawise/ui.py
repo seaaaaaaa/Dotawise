@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 import polars as pl
 import streamlit as st
 
-from .coaching import FOCUS_P, WATCH_P, CurveFacts, Focus, plain, why_it_moved
+from .coaching import FOCUS_P, MIN_GAIN_PTS, WATCH_P, CurveFacts, Focus, plain, why_it_moved
 from .explain import MIN_DRIVER_PTS
 from .moments import KeyMoment
 from .progress import load_reviews, review_summary, save_review
@@ -66,7 +66,12 @@ def show_suggestions(
                 "be a focus yet. Worth keeping an eye on."
             )
             for f in s["watch"]:
-                st.markdown(f"**{f.title}.** {f.target}")
+                worth = (
+                    f" Gap worth about {f.gain:+.1f} points of win chance in similar games."
+                    if f.gain is not None and f.gain >= MIN_GAIN_PTS
+                    else ""
+                )
+                st.markdown(f"**{f.title}.** {f.target}{worth}")
     if s["keep"]:
         with st.container(border=True):
             st.markdown(":material/thumb_up: **Keep doing**")

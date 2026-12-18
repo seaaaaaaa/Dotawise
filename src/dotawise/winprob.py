@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import pickle
 from dataclasses import dataclass, field
@@ -297,6 +298,75 @@ def paired_delta(
             "ci": [float(np.percentile(arr, 2.5)), float(np.percentile(arr, 97.5))],
         }
     return out
+
+
+# Unpenalised fit; scikit-learn 1.10 replaced `C` with `alpha` (= 1 / C), 1.9 has only `C`.
+_WEAK = (
+    {"alpha": 1e-6} if "alpha" in inspect.signature(LogisticRegression).parameters else {"C": 1e6}
+)
+
+
+def calibration_slope(y: np.ndarray, p: np.ndarray) -> float:
+    """Coefficient of logit(p) in a logistic fit of y: 1 = right confidence, below 1 =
+    overconfident, above 1 = underconfident (leads convert to wins more than predicted)."""
+    z = np.log(np.clip(p, 1e-6, 1 - 1e-6) / np.clip(1 - p, 1e-6, 1)).reshape(-1, 1)
+    return float(LogisticRegression(**_WEAK).fit(z, y).coef_[0, 0])
+
+
+def slope_ci(y: np.ndarray, p: np.ndarray, n_boot: int = 200, seed: int = 0) -> list[float]:
+    """95% bootstrap interval of the calibration slope (rows are matches at one minute)."""
+    rng = np.random.default_rng(seed)
+    s = []
+    for _ in range(n_boot):
+        i = rng.integers(0, len(y), len(y))
+        if len(set(y[i].tolist())) == 2:
+            s.append(calibration_slope(y[i], p[i]))
+    return [float(np.percentile(s, 2.5)), float(np.percentile(s, 97.5))]
+
+
+CAL_GROUPS = ((10, 50), (50, 60), (60, 70), (70, 80), (80, 100))  # Herald..Archon, L, A, D, I
+CAL_MAX_MIN = 40
+
+
+class RankCalibrator:
+    """Rank-aware recalibration (D46): logit' = a(rank group, minute) * logit + b.
+
+    a is linear in the minute within each rank group (Herald..Archon, Legend, Ancient, Divine,
+    Immortal), fitted by weighted logistic regression on the validation block. It is a per-row
+    rescaling of the logit, so SHAP contributions in logit space scale by the same a. A missing
+    rank uses the Herald..Archon group."""
+
+    def __init__(self) -> None:
+        self.coef: np.ndarray | None = None
+        self.intercept = 0.0
+
+    @staticmethod
+    def _parts(rank: np.ndarray, minute: np.ndarray) -> np.ndarray:
+        r = np.nan_to_num(np.asarray(rank, dtype=float), nan=30.0)
+        m = np.minimum(np.asarray(minute, dtype=float), CAL_MAX_MIN) / CAL_MAX_MIN
+        g = [((r >= lo) & (r < hi)).astype(float) for lo, hi in CAL_GROUPS]
+        return np.column_stack([c for gi in g for c in (gi, gi * m)])
+
+    def fit(self, p: np.ndarray, rank: np.ndarray, minute: np.ndarray, y: np.ndarray,
+            weight: np.ndarray | None = None) -> RankCalibrator:  # fmt: skip
+        z = _logit(p)
+        x = self._parts(rank, minute) * z[:, None]
+        lr = LogisticRegression(**_WEAK, max_iter=2000).fit(x, y, sample_weight=weight)
+        self.coef, self.intercept = lr.coef_[0], float(lr.intercept_[0])
+        return self
+
+    def scale(self, rank: np.ndarray, minute: np.ndarray) -> np.ndarray:
+        assert self.coef is not None, "fit first"
+        return self._parts(rank, minute) @ self.coef
+
+    def transform(self, p: np.ndarray, rank: np.ndarray, minute: np.ndarray) -> np.ndarray:
+        z = self.scale(rank, minute) * _logit(p) + self.intercept
+        return 1.0 / (1.0 + np.exp(-z))
+
+
+def _logit(p: np.ndarray) -> np.ndarray:
+    q = np.clip(np.asarray(p, dtype=float), 1e-6, 1 - 1e-6)
+    return np.log(q / (1 - q))
 
 
 def reliability(y: np.ndarray, p: np.ndarray, n_bins: int = 10) -> list[dict[str, float]]:
