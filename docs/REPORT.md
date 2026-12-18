@@ -5,7 +5,7 @@ data collection under API limits, a leakage-tested win-probability model, explan
 game, Bayesian benchmarks against winning players, a causal-inference estimate of which habits
 matter, and a hosted public demo.
 
-Live demo: <https://dotawise.streamlit.app> · Code: <https://github.com/seaaaaaaa/Dotawise>
+Live demo: <https://dotawise-xdum5ykuyswe3y3hnmddfk.streamlit.app> · Code: <https://github.com/seaaaaaaa/Dotawise>
 · Decision log with every number: [DECISIONS.md](../DECISIONS.md)
 
 ![Coach page: a short read of the game, then win chance by minute](images/coach-read.jpg)
@@ -522,7 +522,7 @@ other skills (someone who dies less early may also position better in fights). T
 
 ### 9.2 Public demo (D38–D45, D48)
 
-<https://dotawise.streamlit.app> runs the same app in public mode: only "Analyse a match" and
+<https://dotawise-xdum5ykuyswe3y3hnmddfk.streamlit.app> runs the same app in public mode: only "Analyse a match" and
 "Model report".
 
 ![Public demo: find a game by account](images/public-account.jpg)

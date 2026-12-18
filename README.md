@@ -1,7 +1,7 @@
 # Dotawise
 
 [![CI](https://github.com/seaaaaaaa/Dotawise/actions/workflows/ci.yml/badge.svg)](https://github.com/seaaaaaaa/Dotawise/actions/workflows/ci.yml)
-[![Live demo](https://img.shields.io/badge/demo-dotawise.streamlit.app-ff4b4b?logo=streamlit&logoColor=white)](https://dotawise.streamlit.app)
+[![Live demo](https://img.shields.io/badge/live%20demo-Streamlit-ff4b4b?logo=streamlit&logoColor=white)](https://dotawise-xdum5ykuyswe3y3hnmddfk.streamlit.app)
 ![Python](https://img.shields.io/badge/python-3.11%20%7C%203.12-3776ab?logo=python&logoColor=white)
 
 **A personal post-match coach for Dota 2.** After each game it shows where the game turned, what
@@ -12,7 +12,7 @@ It's built for one player (Crusader, support and offlane, about 13 games a week)
 an ML engineering portfolio project: data collection under API limits, a leakage-tested model,
 exact explanations, Bayesian shrinkage, double machine learning and a hosted demo.
 
-**[Try the live demo](https://dotawise.streamlit.app)** with your own account or any match id ·
+**[Try the live demo](https://dotawise-xdum5ykuyswe3y3hnmddfk.streamlit.app)** with your own account or any match id ·
 **[Read the full project report](docs/REPORT.md)**
 
 ![Coach page: a short read of the game and win chance by minute](docs/images/coach-read.jpg)
