@@ -230,3 +230,8 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
   parsed games pooled per role at their most common rank, with top focus across roles first
   (D48). `public.habit_picks`/`habit_medal`/`habit_rows`, `appdata.account_habits`,
   `ui.show_account_habits`. Checked on my account in public mode (20 games, compared at Archon).
+
+## README and project report (2026-12-19)
+- README reworked around the live demo and 10 new screenshots (`docs/images/`); long detail moved
+  to `docs/REPORT.md`, a full project report (data, evaluation protocol, model iterations,
+  explanations, shrinkage, double ML, product, limitations, decision index).
