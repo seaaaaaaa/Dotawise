@@ -132,3 +132,7 @@
   uses half a spread, so smaller gaps show there only.
 - **Position**: estimated from lanes and farm (OpenDota has no positions), as for my own
   OpenDota games.
+- **Habits across games** (D48): the account's parsed All Pick games (normal or ranked, 15+ min,
+  at most 20; at least 3 needed), compared at the most common average medal among them (ties go
+  to the lower medal) and pooled per role like the Habits page. Top focus across roles = the
+  focus goals of every role, ordered by estimated gain, top 3.

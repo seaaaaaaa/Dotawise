@@ -10,10 +10,22 @@ import plotly.graph_objects as go
 import polars as pl
 import streamlit as st
 
-from .coaching import FOCUS_P, MIN_GAIN_PTS, WATCH_P, CurveFacts, Focus, plain, why_it_moved
+from .coaching import (
+    FOCUS_P,
+    MAX_SUGGESTIONS,
+    MIN_GAIN_PTS,
+    WATCH_P,
+    CurveFacts,
+    Focus,
+    by_gain,
+    plain,
+    suggestions,
+    why_it_moved,
+)
 from .explain import MIN_DRIVER_PTS
 from .moments import KeyMoment
 from .progress import load_reviews, review_summary, save_review
+from .public import MEDALS
 from .wards import (
     KINDS,
     PHASE_START_S,
@@ -33,14 +45,17 @@ HABITS_PAGE = "views/habits.py"  # path relative to app.py, for st.page_link
 
 
 def show_suggestions(
-    s: dict[str, list[Focus]], scope: str, this_game: list[Focus] | None = None
+    s: dict[str, list[Focus]],
+    scope: str,
+    this_game: list[Focus] | None = None,
+    peer: str = "Crusader",
 ) -> None:
     """Focus / from this game / worth watching / keep doing (coaching.suggestions and
     coaching.this_game_notes). `scope` names whose games
     they come from, e.g. "on Lion" or "across your support games"."""
     if not s["focus"] and not s["watch"]:
         st.success(
-            f"No measure {scope} is behind the winning Crusader average with "
+            f"No measure {scope} is behind the winning {peer} average with "
             f"{WATCH_P:.0%} confidence. The estimates firm up as you play more games.",
             title="No clear gap right now",
             icon=":material/check_circle:",
@@ -278,3 +293,104 @@ def show_ward_map(
         "it, open marks are outside. Hover a mark for its time. Lanes, river and bases are drawn "
         "approximately." + pos_note
     )
+
+
+def habits_table(gaps: pl.DataFrame, peer: str) -> pl.DataFrame:
+    """Every measure of one role with its uncertainty (Habits page and public habits)."""
+    return gaps.filter(pl.col("est").is_not_null()).select(
+        (pl.col("label").str.slice(0, 1).str.to_uppercase() + pl.col("label").str.slice(1)).alias(
+            "Measure"
+        ),
+        pl.col("n_games").alias("Games"),
+        pl.col("my_raw").round(1).alias("Your average"),
+        pl.col("est").round(1).alias("Estimate"),
+        pl.format("{} to {}", pl.col("lo").round(1), pl.col("hi").round(1)).alias("90% range"),
+        pl.col("peer").round(1).alias(f"Winning {peer} avg"),
+        (100 * pl.col("p_behind")).round(0).cast(pl.Int64).alias("Chance you're behind (%)"),
+    )
+
+
+def show_account_habits(
+    rows: pl.DataFrame,
+    bench: Benchmarks,
+    effects: dict,
+    n_games: int,
+    n_waiting: int,
+    key: str,
+) -> None:
+    """Habits across a visitor's parsed games (public page, D48): per role, practice goals from
+    the shrunk estimates, ordered by estimated win-chance gain, and every measure in a table."""
+    peer = MEDALS[bench.medal - 1]
+    per_role = (
+        rows.drop_nulls("role_group")
+        .unique("match_id")
+        .group_by("role_group")
+        .agg(
+            pl.len().alias("games"),
+            (100 * pl.col("won").cast(pl.Float64).mean()).alias("win_rate"),
+            pl.col("hero_id").n_unique().alias("heroes"),
+        )
+        .sort("games", "role_group", descending=[True, False])
+    )
+    if per_role.height == 0:
+        st.info("No position could be worked out in these games, so there is nothing to compare.")
+        return
+    stats = {r["role_group"]: r for r in per_role.iter_rows(named=True)}
+    roles = list(stats)
+    st.caption(
+        f"From {n_games} parsed games of yours, each compared with winning {peer} players on the "
+        "hero and position you played, then pooled per role. Estimates are pulled toward the "
+        "winners' average until your games show a clear difference, so a few games give "
+        "cautious results."
+        + (f" {n_waiting} more of your games will count once they're parsed." if n_waiting else "")
+    )
+    gaps_by_role = {r: bench.gaps(rows, r, None) for r in roles}
+
+    st.markdown(":material/flag: **Top focus across your roles**")
+    top = [
+        (f, r)
+        for r in roles
+        for f in suggestions(gaps_by_role[r], r, k=MAX_SUGGESTIONS, effects=effects, peer=peer)[
+            "focus"
+        ]
+    ]
+    order = by_gain([f for f, _ in top])[:MAX_SUGGESTIONS]
+    role_of = {id(f): r for f, r in top}
+    if not order:
+        st.success(
+            f"No habit is behind the winning {peer} average with {FOCUS_P:.0%} confidence in any "
+            "role. See each role below for what's worth watching.",
+            title="No clear gap right now",
+            icon=":material/check_circle:",
+        )
+    for f in order:
+        st.info(f"{f.target}\n\n{f.evidence}", title=f"{f.title} ({role_of[id(f)]})",
+                icon=":material/flag:")  # fmt: skip
+
+    st.markdown(":material/groups: **By role**")
+    role = st.segmented_control(
+        "Role",
+        roles,
+        default=roles[0],
+        required=True,
+        format_func=lambda r: f"{r.capitalize()} · {stats[r]['games']} games",
+        key=f"{key}_role",
+    )
+    s = stats[role]
+    with st.grid(3):
+        st.metric("Games", s["games"], border=True)
+        st.metric("Win rate", f"{s['win_rate']:.0f}%", border=True)
+        st.metric("Heroes played", s["heroes"], border=True)
+    gaps = gaps_by_role[role]
+    show_suggestions(
+        suggestions(gaps, role, effects=effects, peer=peer),
+        f"across your {role} games",
+        peer=peer,
+    )
+    with st.expander(f"All {role} measures, with uncertainty", icon=":material/tune:"):
+        st.dataframe(
+            habits_table(gaps, peer),
+            hide_index=True,
+            width="stretch",
+            alt=f"Your {role} habits across your recent games next to the winning {peer} average",
+        )

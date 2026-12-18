@@ -1,7 +1,8 @@
 """Analyse a match: any visitor's game, read from OpenDota (D38, D40, D42, D45).
 
 The same reading as the Coach page for one game (story, curve, turning points, this game against
-winning players at the match's rank), without habits across games or review buttons. A visitor
+winning players at the match's rank), without review buttons. For an account, "Habits across
+games" pools the visitor's parsed games like the Habits page (D48). A visitor
 finds the game from their account's recent games or pastes a match id. Nothing about the visitor
 is stored: only OpenDota's public match data, in the client's cache; account lookups stay in
 memory.
@@ -16,7 +17,14 @@ import polars as pl
 import requests
 import streamlit as st
 
-from dotawise.appdata import get_effects, get_model, get_opendota, get_rank_bench, get_schema
+from dotawise.appdata import (
+    account_habits,
+    get_effects,
+    get_model,
+    get_opendota,
+    get_rank_bench,
+    get_schema,
+)
 from dotawise.coaching import curve_facts, game_story, game_vs_winners, this_game_notes
 from dotawise.moments import key_moments, my_team_curve
 from dotawise.patch import model_warning
@@ -25,12 +33,14 @@ from dotawise.public import (
     AUTO_PARSE,
     FAILED,
     MEDALS,
+    MIN_HABIT_GAMES,
     PARSE_CHECK_S,
     PARSES_PER_SESSION,
     PARSING,
     READY,
     average_medal,
     average_medal_number,
+    habit_picks,
     is_parsed,
     is_steam_custom_url,
     match_tables,
@@ -43,7 +53,7 @@ from dotawise.public import (
     recent_games,
     trained_medals,
 )
-from dotawise.ui import show_game, show_turning_points, show_ward_map
+from dotawise.ui import show_account_habits, show_game, show_turning_points, show_ward_map
 
 st.title("Analyse a match")
 st.caption(
@@ -58,6 +68,7 @@ if model is None or meta is None:
     st.stop()
 
 BY_ACCOUNT, BY_MATCH = "Your account", "Match ID or link"
+ONE_GAME, HABITS = "One game", "Habits across games"
 by = st.segmented_control(
     "Find a game by", [BY_ACCOUNT, BY_MATCH], default=BY_ACCOUNT, required=True, key="by",
     bind="query-params",
@@ -141,6 +152,36 @@ if by == BY_ACCOUNT:
             )
 
         watch_parses()
+    view = st.segmented_control(
+        "Show", [ONE_GAME, HABITS], default=ONE_GAME, required=True, key="view",
+        bind="query-params",
+    )  # fmt: skip
+    if view == HABITS:  # D48: habits across the account's parsed games
+        picks = habit_picks(games)
+        n_wait = int(games.filter(pl.col("fits") & (pl.col("status") == PARSING)).height)
+        st.subheader("Habits across your recent games", icon=":material/checklist:", anchor=False)
+        if len(picks) < MIN_HABIT_GAMES:
+            have = f"{len(picks)} {'is' if len(picks) == 1 else 'are'} parsed so far"
+            more = (
+                f", and {n_wait} {'is' if n_wait == 1 else 'are'} being parsed."
+                if n_wait
+                else ". Select older games under One game to ask OpenDota to parse them."
+            )
+            st.info(
+                f"Habits need at least {MIN_HABIT_GAMES} parsed All Pick games of 15+ minutes; "
+                f"{have}{more}",
+                icon=":material/hourglass_top:",
+            )
+            st.stop()
+        with st.spinner(f"Reading your {len(picks)} parsed games from OpenDota…"):
+            hab_rows, hab_medal, n_read = account_habits(tuple(picks))
+        if n_read < MIN_HABIT_GAMES or hab_rows.is_empty():
+            st.info("OpenDota didn't return enough of these games just now. Try again shortly.")
+            st.stop()
+        show_account_habits(
+            hab_rows, get_rank_bench(hab_medal), get_effects(), n_read, n_wait, key=f"hab_{account}"
+        )
+        st.stop()
     picked = st.dataframe(
         games,
         key=f"games_{account}",

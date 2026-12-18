@@ -224,3 +224,9 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
   player-games; placebo and time-half checks. Practice goals on Coach and Habits are ordered by
   estimated win-chance gain; goals the estimates contradict (support kill participation) are
   left out. Model report shows both. `src/dotawise/impact.py`, `scripts/habit_effects.py`.
+
+## Public habits across games (2026-12-18)
+- Account lookups on Analyse a match can switch to **Habits across games**: the visitor's
+  parsed games pooled per role at their most common rank, with top focus across roles first
+  (D48). `public.habit_picks`/`habit_medal`/`habit_rows`, `appdata.account_habits`,
+  `ui.show_account_habits`. Checked on my account in public mode (20 games, compared at Archon).

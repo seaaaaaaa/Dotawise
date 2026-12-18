@@ -22,7 +22,7 @@ from dotawise.coaching import (
     suggestions,
 )
 from dotawise.progress import top_habit_gaps, weekly
-from dotawise.ui import show_suggestions
+from dotawise.ui import habits_table, show_suggestions
 
 st.title("Habits")
 st.caption(
@@ -102,21 +102,7 @@ with st.expander(f"All {role} measures, with uncertainty", icon=":material/tune:
         "Your averages are pulled towards the winners' average until your games show a clear "
         "difference, so a gap only shows once your games support it."
     )
-    show = (
-        gaps[role]
-        .filter(pl.col("est").is_not_null())
-        .select(
-            (
-                pl.col("label").str.slice(0, 1).str.to_uppercase() + pl.col("label").str.slice(1)
-            ).alias("Measure"),
-            pl.col("n_games").alias("Games"),
-            pl.col("my_raw").round(1).alias("Your average"),
-            pl.col("est").round(1).alias("Estimate"),
-            pl.format("{} to {}", pl.col("lo").round(1), pl.col("hi").round(1)).alias("90% range"),
-            pl.col("peer").round(1).alias("Winning Crusader avg"),
-            (100 * pl.col("p_behind")).round(0).cast(pl.Int64).alias("Chance you're behind (%)"),
-        )
-    )
+    show = habits_table(gaps[role], "Crusader")
     st.dataframe(
         show,
         hide_index=True,

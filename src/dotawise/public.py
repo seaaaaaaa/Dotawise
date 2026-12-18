@@ -189,6 +189,41 @@ def average_medal_number(raw: dict[str, Any]) -> int | None:
     return m if 1 <= m <= len(MEDALS) else None
 
 
+# ---------------------------------------------------------------- habits across games (D48)
+MIN_HABIT_GAMES = 3  # fewer parsed games than this: no habits section, only the prompt to parse
+
+
+def habit_picks(games: pl.DataFrame) -> list[tuple[int, int]]:
+    """(match_id, slot) of the account's games that can feed habits: parsed (Ready) and like the
+    training data (`fits`). Newest first, as listed."""
+    g = games.filter(pl.col("fits") & (pl.col("status") == READY))
+    return list(zip(g["match_id"].to_list(), g["slot"].to_list(), strict=True))
+
+
+def habit_medal(raws: list[dict[str, Any]]) -> int | None:
+    """One rank to compare an account's games with: the most common average medal among them
+    (ties go to the lower medal).
+    None when no game shows ranks."""
+    medals = [m for m in (average_medal_number(r) for r in raws) if m is not None]
+    if not medals:
+        return None
+    return min(set(medals), key=lambda m: (-medals.count(m), m))
+
+
+def habit_rows(
+    picks: list[tuple[dict[str, Any], int]], like: dict[str, pl.DataFrame], bench: Any
+) -> pl.DataFrame:
+    """The account's player in each parsed game, as standardised long rows (Benchmarks
+    .match_players), ready for Benchmarks.gaps(rows, role, None). `picks`: (raw match, slot)."""
+    parts = []
+    for raw, slot in picks:
+        t = match_tables(raw, like)
+        rows = bench.match_players(t, int(raw["match_id"])).filter(pl.col("slot") == slot)
+        if rows.height:
+            parts.append(rows)
+    return pl.concat(parts, how="diagonal_relaxed") if parts else pl.DataFrame()
+
+
 def average_medal(raw: dict[str, Any]) -> str | None:
     m = average_medal_number(raw)
     return MEDALS[m - 1] if m else None
@@ -529,6 +564,10 @@ __all__ = [
     "players_of",
     "prune_cache",
     "recent_games",
+    "MIN_HABIT_GAMES",
+    "habit_medal",
+    "habit_picks",
+    "habit_rows",
     "save_schema",
     "write_bundle_archive",
 ]

@@ -722,3 +722,25 @@ can't rank practice goals.
 - **What it isn't**: adjusted association, not proof of cause. It does not adjust for a player's
   other skills (someone who dies less may also position better in fights), and later measures
   are partly results of winning. The page says so.
+
+## D48 — Habits across games on the public page (2026-12-18)
+Asked for: the Habits view for visitors, not only one game at a time.
+- An account lookup on Analyse a match now has a **Show** switch: One game (as before) or
+  **Habits across games**, kept in the URL (`view=`).
+- Games used: the account's listed games that are parsed (Ready) and like the training data
+  (All Pick, normal or ranked, 15+ min), at most the 20 OpenDota lists. At least 3 are needed;
+  with fewer, the page says how many are parsed and how many are being parsed (the automatic
+  requests of D45 fill this up). Games still parsing are named as "will count once parsed".
+- One rank for the comparison: the most common average medal among those games (ties go to the
+  lower medal), then the nearest rank with a benchmark (D42). Every game's measures are
+  standardised against winning players at that rank on the hero and position played, then pooled
+  per role with the same shrinkage as the Habits page (`Benchmarks.gaps(rows, role, None)`).
+- Layout follows the private Habits page: **Top focus across your roles** first (the clearest
+  goals of every role, ordered by estimated win-chance gain, D47), then **By role** with games,
+  win rate, heroes, focus / worth watching / keep doing, and every measure with its uncertainty.
+  No weekly trend: 20 games are too few to split by week.
+- Cost: one OpenDota call per parsed game not yet in the client's cache, through the shared
+  throttle; the result is cached per set of games for an hour, so a finished parse gives a
+  fresh result. Nothing about the visitor is stored beyond OpenDota's public match data.
+- Coaching text takes the peer rank as a parameter (`peer=`), so public goals say "winning
+  Archon support players" instead of "Crusader".

@@ -22,6 +22,8 @@ A personal post-match coach for Dota 2. After each game it shows:
    (double machine learning, adjusted for rank, hero and draft).
 5. **A Habits page** for suggestions that hold across heroes, per role, with the weekly trend of
    my three biggest support/offlane gaps next to my win rate.
+   Visitors of the public demo get the same view for their own account ("Habits across games"
+   on Analyse a match), from their recent parsed games at their usual rank.
 
 It's built for one player (Crusader, support/offlane, about 13 All Draft games a week) on patch
 7.42, and doubles as an ML engineering portfolio project. `SPEC.md` is the design;

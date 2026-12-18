@@ -111,6 +111,35 @@ def test_benchmarks_save_load_and_one_match(tmp_path, raw):
     assert kp["z"].drop_nulls().len() == 10  # every position has a kp reference
 
 
+def test_habit_picks_medal_and_rows(raw):
+    from dotawise.public import NOT_PARSED, READY, habit_medal, habit_picks, habit_rows
+
+    games = pl.DataFrame(
+        {
+            "match_id": [1, 2, 3, 4],
+            "slot": [0, 7, 3, 1],
+            "fits": [True, True, False, True],
+            "status": [READY, READY, READY, NOT_PARSED],
+        }
+    )
+    assert habit_picks(games) == [(1, 0), (2, 7)]  # parsed and like the training data only
+
+    def ranked(*tiers):
+        return {"players": [{"rank_tier": t} for t in tiers]}
+
+    assert habit_medal([ranked(33), ranked(43), ranked(35), ranked(75)]) == 3
+    assert habit_medal([ranked(33), ranked(43)]) == 3  # a tie goes to the lower medal
+    assert habit_medal([{"players": []}]) is None
+
+    class Bench:
+        def match_players(self, t, mid):
+            return t["players"].select("match_id", "slot", "hero_id")
+
+    rows = habit_rows([(raw, 2), (raw, 8)], {}, Bench())
+    assert rows["slot"].to_list() == [2, 8] and rows["match_id"].to_list() == [MID, MID]
+    assert habit_rows([], {}, Bench()).is_empty()
+
+
 class FakeOD:
     def __init__(self):
         self.posts = []

@@ -189,10 +189,10 @@ _TITLES: dict[str, str] = {
 }
 
 
-def _peers(role: str, hero: str | None) -> str:
+def _peers(role: str, hero: str | None, peer: str = "Crusader") -> str:
     # Across heroes the reference is the winners' average on each hero I played, averaged over my
     # games (Benchmarks.gaps with hero_id=None), so the hero mix is the same on both sides.
-    return f"winning Crusader {role} players" + (
+    return f"winning {peer} {role} players" + (
         f" on {hero}" if hero else " on the heroes you played"
     )
 
@@ -215,14 +215,18 @@ def worth_sentence(gain: float | None, late: bool) -> str:
 
 
 def focus_from_gap(
-    r: dict[str, Any], role: str, hero: str | None = None, effects: Effects | None = None
+    r: dict[str, Any],
+    role: str,
+    hero: str | None = None,
+    effects: Effects | None = None,
+    peer: str = "Crusader",
 ) -> Focus:
     """One practice goal from a benchmark gap row (see Benchmarks.gaps / biggest_gap)."""
     met, unit = r["metric"], r["unit"]
     title = _TITLES.get(met, f"Improve your {r['label']}")
     if met == "key_item_min":
         title = f"Finish your {r['label']} sooner"
-    peers = _peers(role, hero)
+    peers = _peers(role, hero, peer)
     verb = "by" if unit == "min" else ("at most" if r["direction"] < 0 else "at least")
     target = (
         f"Target: {verb} {_fmt(unit, r['peer'])}, the average of {peers}. "
@@ -254,13 +258,15 @@ def by_gain(focus: list[Focus]) -> list[Focus]:
     return sorted(focus, key=lambda f: -(f.gain if f.gain is not None else 0.0))
 
 
-def strength_from_row(r: dict[str, Any], role: str, hero: str | None = None) -> Focus:
+def strength_from_row(
+    r: dict[str, Any], role: str, hero: str | None = None, peer: str = "Crusader"
+) -> Focus:
     """A measure where I am clearly ahead of winning peers: something to keep doing."""
     unit = r["unit"]
     label = r["label"][0].upper() + r["label"][1:]
     if r["metric"] == "key_item_min":
         label = f"{label} timing"
-    peers = _peers(role, hero)
+    peers = _peers(role, hero, peer)
     return Focus(
         title=label,
         target=f"Yours: {_fmt(unit, r['est'])}; {peers}: {_fmt(unit, r['peer'])}.",
@@ -274,6 +280,7 @@ def suggestions(
     hero: str | None = None,
     k: int = MAX_SUGGESTIONS,
     effects: Effects | None = None,
+    peer: str = "Crusader",
 ) -> dict[str, list[Focus]]:
     """Up to k practice goals per tier from Benchmarks.gaps rows.
 
@@ -285,13 +292,13 @@ def suggestions(
 
     def goals(rows: pl.DataFrame) -> list[Focus]:
         keep = [r for r in rows.to_dicts() if not contradicted(r, role, effects)]
-        return by_gain([focus_from_gap(r, role, hero, effects) for r in keep])[:k]
+        return by_gain([focus_from_gap(r, role, hero, effects, peer) for r in keep])[:k]
 
     return {
         "focus": goals(rank_gaps(gaps, FOCUS_P)),
         "watch": goals(rank_gaps(gaps, WATCH_P, FOCUS_P)),
         "keep": [
-            strength_from_row(r, role, hero)
+            strength_from_row(r, role, hero, peer)
             for r in rank_strengths(gaps, FOCUS_P).head(k).to_dicts()
         ],
     }

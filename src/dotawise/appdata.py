@@ -6,12 +6,21 @@ import json
 from typing import Any
 
 import polars as pl
+import requests
 import streamlit as st
 
 from .benchmarks import Benchmarks, medal_counts, nearest_medal, rank_medals
 from .config import DATA_DIR, HIGH_TABLES_DIR, MY_ACCOUNT_ID, PUBLIC, TABLES_DIR
+from .opendota import is_parsed
 from .pipeline import latest_model_dir, load_tables
-from .public import BENCH_DIR, RANK_BENCH_DIR, SharedOpenDota, load_schema
+from .public import (
+    BENCH_DIR,
+    RANK_BENCH_DIR,
+    SharedOpenDota,
+    habit_medal,
+    habit_rows,
+    load_schema,
+)
 from .winprob import load
 
 HIGH_TABLES = HIGH_TABLES_DIR  # Legend+ collection (D41)
@@ -142,3 +151,23 @@ def get_effects() -> dict[tuple[str, str], dict[str, Any]]:
     if t is None:
         return {}
     return {(r["role"], r["metric"]): r for r in t.iter_rows(named=True)}
+
+
+# ---------------------------------------------------------------- habits across games (D48)
+@st.cache_data(ttl=3600, max_entries=200, show_spinner=False)
+def account_habits(picks: tuple[tuple[int, int], ...]) -> tuple[pl.DataFrame, int | None, int]:
+    """The visitor's rows over their parsed games (public.habit_rows), the medal they are
+    compared at, and how many games were read. One OpenDota call per game the client hasn't
+    cached; cached per set of games, so a new parse gives a new entry."""
+    od = get_opendota()
+    raws: list[tuple[dict[str, Any], int]] = []
+    for mid, slot in picks:
+        try:
+            raw = od.match(mid)
+        except requests.RequestException:
+            continue
+        if raw and is_parsed(raw):
+            raws.append((raw, slot))
+    medal = habit_medal([r for r, _ in raws])
+    bench = get_rank_bench(medal)
+    return habit_rows(raws, get_schema(), bench), bench.medal, len(raws)
