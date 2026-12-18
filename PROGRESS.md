@@ -240,3 +240,9 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
 - 4 more games reviewed: 8 of 12 useful (67%); all 4 misses were small pick-offs.
 - Rule D49 (swings without a team fight need 20 points) set before the next 6 games, with the
   test and the keep/revert criterion written down in advance. `moments.team_fight`, 3 new tests.
+- D49 test, interim (5 of 6 games): 7 of 12 useful (58%); every moment shown was a team fight, so
+  the keep/revert criterion has no data yet. Unbiased rate over the 9 games reviewed after a rule
+  was set: 15 of 24 (62%).
+- D49 test, final (6 of 6 games): hidden swings 4 of 5 useful, shown moments 7 of 12; the D27
+  rule alone 11 of 15 on the same games. Rule rejected and reverted. Shipped rule's honest hit
+  rate: 19 of 27 (70%) on the 10 games reviewed after it was set. 20 games reviewed in all.

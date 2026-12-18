@@ -745,7 +745,7 @@ Asked for: the Habits view for visitors, not only one game at a time.
 - Coaching text takes the peer rank as a parameter (`peer=`), so public goals say "winning
   Archon support players" instead of "Crusader".
 
-## D49 — Swings without a team fight need 20 points (set 2026-12-19, before the last 6 review games)
+## D49 — Swings without a team fight need 20 points: tested on new games and rejected (2026-12-19)
 Asked for: set a rule now from the key-moment reviews, then test it on games not yet reviewed.
 - **Evidence** (14 games reviewed, current model): team fights 23 of 25 useful, pick-offs 5 of 10.
   On the 4 games reviewed after D27 (not used to set any rule), 8 of 12 useful (67%, 95% interval
@@ -765,3 +765,29 @@ Asked for: set a rule now from the key-moment reviews, then test it on games not
   rule newly shows in reviewed games. Report the hit rate of these new answers with a Wilson
   interval, split by team fight and no team fight. The rule is kept if moments with no team fight
   are at least as useful as before (5 of 10); otherwise revert to D27 alone.
+- **Interim result (2026-12-19, 5 of the 6 test games; Necrophos and the 14 newly shown moments in
+  reviewed games not answered yet)**: 7 of 12 useful (58%, 95% interval 32–81%). Every moment
+  shown in these games was a team fight, because the rule removed all 4 no-fight swings (Zeus
+  9 Dec 11:00, 6 points; Zeus 9 Dec 4:00 and 19:00, 15 and 13; Crystal Maiden 15:00, 11). So the
+  criterion fixed above (no-fight moments at least 5 of 10 useful) has no data yet: undecided.
+  Two of the moments that took the removed ones' places were small team fights marked not
+  useful (Crystal Maiden 24:00 and Zeus 32:00, 7 points each). The two sets reviewed after any
+  rule was set (4 games before D49, 5 after) give 15 of 24 useful (62%), well below the 92%
+  measured on the games the D27 rule came from.
+- **Reviewing what the rule hides**: while `moments.D49_TEST_OPEN` is True, the owner's Coach page
+  shows the swings D49 hides (`moments.hidden_moments`) in a separate box under the turning
+  points, with the same review buttons. They aren't on the chart and never appear on the public
+  page. Turn the flag off once the test is decided.
+- **Final result (2026-12-19, all 6 test games; every answer given after the rule's commit
+  dfa9588)**: the swings the rule hid were rated useful 4 of 5 (80%, 95% interval 38–96%):
+  Crystal Maiden 15:00, Zeus 19:00, Zeus 11:00 and Necrophos 18:00 useful, Zeus 4:00 not. The
+  moments shown under the rule were 7 of 12 (58%, 32–81%), and the ones that took the hidden
+  ones' places were weaker (Crystal Maiden 24:00 and Zeus 32:00 not useful). On the same 6 games
+  the D27 rule alone scores 11 of 15 (73%, 48–89%). Moments without a team fight were therefore
+  useful well above the 5 of 10 the rule assumed: **rule rejected and reverted** to D27 alone
+  (`moments.py` as before dfa9588; the review box for hidden swings removed with it).
+- **Reading**: the pick-off pattern came from the same games the rule was built on and did not
+  hold on new ones. Swing size and fight type don't separate useful from not-useful moments well
+  at this sample size. The honest hit rate of the shipped rule (D27) is the games reviewed after
+  it was set: 4 + 6 games, **19 of 27 useful (70%, 52–84%)**, against 92% on the games it came
+  from.

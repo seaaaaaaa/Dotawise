@@ -117,9 +117,10 @@ come from Divine; for Herald–Archon alone the intervals at minutes 5–30 incl
 
 Placebos are all within ±0.3 points. These are adjusted associations, not proof of cause.
 
-**Key moments**, reviewed by me on 10 games: 23 of 30 marked useful (77%, 95% interval 59–88%);
-team fights 19 of 20. The full numbers, every experiment and what didn't work are in the
-[project report](docs/REPORT.md).
+**Key moments**, reviewed by me on 20 games: on the 10 reviewed after the rules were fixed,
+19 of 27 turning points were useful (70%, 95% interval 52–84%). A rule for pick-offs, committed
+before its test, failed on new games and was reverted. The full numbers, every experiment and
+what didn't work are in the [project report](docs/REPORT.md#61-key-moments).
 
 ## How it works
 

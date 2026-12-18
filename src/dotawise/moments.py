@@ -6,7 +6,6 @@ players; the description lists what happened nearby without assigning blame.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -52,10 +51,6 @@ MIN_SWING = 0.05  # 5 points; smaller one-minute moves are noise, not moments (D
 # draft-only estimate at minute 1), against 22 of 24 useful later.
 EARLY_MINUTES = 10
 EARLY_MIN_SWING = 0.15
-# A swing with no team fight in its window (pick-offs, or no deaths at all) needs 20 points
-# (DECISIONS D49, set 2026-12-19 before the last 6 review games). In the 14 reviewed games team
-# fights were 23 of 25 useful and pick-offs 5 of 10; the misses were small (median 14 points).
-NO_FIGHT_MIN_SWING = 0.20
 
 
 def find_swings(
@@ -65,15 +60,12 @@ def find_swings(
     min_swing: float = MIN_SWING,
     early_minutes: int = EARLY_MINUTES,
     early_min_swing: float = EARLY_MIN_SWING,
-    is_fight: Callable[[int], bool] | None = None,
-    no_fight_min_swing: float = NO_FIGHT_MIN_SWING,
 ) -> list[int]:
     """Minutes t (>= 1) with the largest |p[t] - p[t-1]|, at least `min_gap` minutes apart.
 
     Only moves of at least `min_swing` count (`early_min_swing` up to minute `early_minutes`),
-    so a quiet game can have fewer than k moments. With `is_fight` (minute -> was there a team
-    fight in its window), a swing without one needs `no_fight_min_swing`. A swing that falls
-    short of its threshold is skipped and the next-largest one takes its place.
+    so a quiet game can have fewer than k moments. An early swing that falls short is skipped
+    and the next-largest later swing takes its place.
     """
     if len(p) < 2:
         return []
@@ -85,8 +77,6 @@ def find_swings(
             break
         t = int(i) + 1
         if t <= early_minutes and d[i] < early_min_swing - 1e-9:
-            continue
-        if is_fight is not None and d[i] < no_fight_min_swing - 1e-9 and not is_fight(t):
             continue
         if all(abs(t - c) >= min_gap for c in chosen):
             chosen.append(t)
@@ -116,24 +106,6 @@ def _count(n: int, word: str) -> str:
     return f"{n} {word}" if word == "barracks" or n == 1 else f"{n} {word}s"
 
 
-def _window(minute: int, events: pl.DataFrame) -> pl.DataFrame:
-    lo, hi = 60 * (minute - 1) - WINDOW_BEFORE_S, 60 * minute
-    return events.filter((pl.col("time_s") > lo) & (pl.col("time_s") <= hi))
-
-
-def _is_fight(times: list[int]) -> bool:
-    """At least FIGHT_MIN_DEATHS deaths within FIGHT_WINDOW_S seconds of each other."""
-    return any(
-        sum(1 for u in times if 0 <= u - t <= FIGHT_WINDOW_S) >= FIGHT_MIN_DEATHS for t in times
-    )
-
-
-def team_fight(minute: int, events: pl.DataFrame) -> bool:
-    """Whether the swing window of `minute` holds a team fight (the "Team fight" note)."""
-    deaths = _window(minute, events).filter(pl.col("kind") == "death")
-    return _is_fight(deaths["time_s"].to_list())
-
-
 def describe(
     minute: int,
     events: pl.DataFrame,
@@ -145,14 +117,19 @@ def describe(
     c = constants()
     me = players.filter(pl.col("slot") == my_slot).row(0, named=True)
     my_rad = bool(me["is_radiant"])
-    ev = _window(minute, events)
+    lo, hi = 60 * (minute - 1) - WINDOW_BEFORE_S, 60 * minute
+    ev = events.filter((pl.col("time_s") > lo) & (pl.col("time_s") <= hi))
     notes: list[str] = []
 
     deaths = ev.filter(pl.col("kind") == "death").sort("time_s")
     if deaths.height:
         ally = deaths.filter(pl.col("is_radiant") == my_rad)
         enemy = deaths.filter(pl.col("is_radiant") != my_rad)
-        label = "Team fight" if _is_fight(deaths["time_s"].to_list()) else "Pick-offs"
+        times = deaths["time_s"].to_list()
+        fight = any(
+            sum(1 for u in times if 0 <= u - t <= FIGHT_WINDOW_S) >= FIGHT_MIN_DEATHS for t in times
+        )
+        label = "Team fight" if fight else "Pick-offs"
         parts = []
         if enemy.height:
             parts.append(f"{enemy.height} enemy death{'s' * (enemy.height > 1)}")
@@ -226,7 +203,7 @@ def key_moments(
 
     me = players.filter(pl.col("slot") == my_slot).row(0, named=True)
     out = []
-    for t in find_swings(p_my, k=k, is_fight=lambda m: team_fight(m, events)):
+    for t in find_swings(p_my, k=k):
         drivers: list[tuple[str, float]] = []
         if shap is not None and features is not None:
             drivers = swing_drivers(

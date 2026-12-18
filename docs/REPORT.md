@@ -52,7 +52,8 @@ The parts that I think matter most for an ML engineer reading this:
 - **Leakage is tested, not assumed.** Every per-minute feature is recomputed on truncated
   matches and checked against injected future events.
 - **Negative results are kept.** Hero synergy, rank as an input, recalibration, model blending,
-  TabPFN and Roshan features were all tried, measured and rejected with numbers.
+  TabPFN and Roshan features were all tried, measured and rejected with numbers. A rule for key
+  moments was committed before its test, failed on new games, and was reverted (D49).
 - **Prediction and causal questions are kept apart.** The win-probability model answers "who
   is winning now"; a separate double-ML model answers "what is a habit worth", because the first
   one would explain habits away through the gold lead they create.
@@ -338,14 +339,22 @@ moving off its draft-only estimate.
 Rule change (D27): before minute 10 a swing must be at least 15 points. On the reviewed games
 this drops the 5 early misses and keeps every useful moment, so 23 of the 25 reviewed moments
 still shown are useful (92%). The rule was chosen after seeing these answers, so 92% is
-optimistic; the other 10 games are the honest test.
+optimistic.
 
-**Pick-offs (D49).** Four more reviewed games gave 8 of 12 useful (67%, 95% interval 39–86%):
-team fights 5 of 5, pick-offs 3 of 7. Across the 14 games, team fights are 23 of 25 useful and
-pick-offs 5 of 10. Rule set on 2026-12-19, before reviewing more: a swing with no team fight
-in its window needs at least 20 points. On the reviewed games it raises the rate from 80% to 89%,
-but that number is optimistic, and the rule also drops 3 useful moments. The test, fixed in
-advance in DECISIONS D49, is the next 6 games.
+**The honest number: 70%.** I reviewed 10 more games after the rule was set. On those, **19 of
+27 turning points were useful (70%, 95% interval 52–84%)**. That is the hit rate of what the
+page shows, measured on games no rule was built from.
+
+**A rule that failed its test (D49).** After 4 of those games, all 4 misses were small
+pick-offs, and across the 14 games team fights were 23 of 25 useful against 5 of 10 for
+pick-offs. So I set a rule, committed it before reviewing more, and wrote down the test in
+advance: a swing with no team fight needs at least 20 points. On the games it came from it
+raised the rate from 80% to 89%. On the next 6 games it failed. While the test ran, the Coach
+page also showed the swings the rule hid, for review without knowing which way the result
+should go. Those hidden swings were useful 4 of 5 times, the moments shown under the rule 7 of
+12, and on the same games the old rule alone scored 11 of 15. The rule was reverted. The pattern
+it was built on came from the same games and didn't hold on new ones: an example of why the
+test block, and here a pre-registered review, only ever confirms.
 
 ### 6.2 What the model reacted to (D28)
 
@@ -573,13 +582,15 @@ Key modules: `stratz` and `ratelimit` (client and limiter), `crawl`, `normalize`
   honest but makes them slow to appear.
 - **Missing data.** No ally positions over time (that needs replay playback data), so no "died
   with no ally nearby"; no stun data. The Legend–Immortal tables have no inventory snapshots.
-- **Review not finished.** 10 of the 20 games SPEC asks me to review are done; the 92% figure
-  after the early-moment rule is optimistic until the other 10 are reviewed.
+- **Key-moment usefulness is one player's judgement.** 20 games reviewed by me: 70% useful on
+  the 10 reviewed after the rules were fixed, with a wide interval (52–84%).
 - **Patch-bound.** Everything is per patch; a major patch means a new crawl and retrain.
 
 ## 12. What I would do next
 
-1. **Finish the key-moment review** on the other 10 games, for an unbiased hit rate.
+1. **Better turning points need new information, not new thresholds** (D49): what separates a
+   useful moment from a noisy one isn't swing size or fight type at this sample size. Hero
+   positions in fights (replay data) or a second reviewer would be the next step.
 2. **New inputs, not new models** (D31): ally positions from replay playback data would allow
    "died with no ally nearby" and better fight features.
 3. **Per-rank draft statistics** for the early game at Divine, the one place the model is still
