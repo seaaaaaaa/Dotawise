@@ -46,6 +46,9 @@ def get(name: str):
 
 @st.cache_data
 def reliance(name: str) -> pl.DataFrame:
+    saved = DATA_DIR / "reports" / f"reliance_{name}.parquet"  # scripts/export_public.py (D38)
+    if saved.exists():
+        return pl.read_parquet(saved)
     model, meta = get(name)
     t = load_tables()
     m = t["matches"].filter(pl.col("keep") & ~pl.col("is_mine")).sort("start_time")
@@ -220,7 +223,7 @@ if od_file.exists():
     oj = json.loads(od_file.read_text())
     mt, dl, gp = oj["metrics"], oj["minus_reference"]["opendota"], oj["abs_gap_to_reference"]
     st.write(
-        f"A public version would read visitors' matches from OpenDota instead of STRATZ. "
+        f"The Analyse a match page reads matches from OpenDota instead of STRATZ. "
         f"{oj['n_matches']} test matches were fetched from OpenDota, converted, and scored by the "
         "same model. OpenDota lacks the inventory inputs (Aegis, Cheese, Rapier, Gem), and "
         "level-ups are rebuilt from XP (D37):"

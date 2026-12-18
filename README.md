@@ -129,6 +129,23 @@ uv run python scripts/train_winprob.py        # prints the evaluation tables
 uv run streamlit run src/dotawise/app.py
 ```
 
+Public demo ("Analyse a match" and "Model report" only; any visitor's match, read from OpenDota,
+no STRATZ calls). The export writes a 2.6 MB folder with the model, benchmark peer statistics,
+the tables' empty schema and the report JSONs, and no match, player or raw API data:
+
+```bash
+uv run python scripts/export_public.py        # -> data/public_bundle
+DOTAWISE_DATA_DIR=data/public_bundle DOTAWISE_PUBLIC=1 uv run streamlit run src/dotawise/app.py
+```
+
+Hosted on Streamlit Community Cloud (D39) from `deploy/streamlit_app.py`, which downloads the
+bundle from a GitHub release and checks its sha256. To ship a new model:
+
+```bash
+uv run python scripts/export_public.py --archive   # prints the sha256
+gh release create bundle-<model> data/public_bundle.tar.gz   # then update deploy/bundle.json
+```
+
 Automation (macOS):
 
 ```bash
@@ -156,8 +173,9 @@ uv run ruff check . && uv run ruff format --check .
 
 | Path | What |
 |---|---|
-| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `foundation` (TabPFN), `roles`, `benchmarks`, `progress`, `report`, `patch`, `app` + `views/` (Coach, Model report) |
+| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `foundation` (TabPFN), `roles`, `benchmarks`, `progress`, `report`, `patch`, `public` (OpenDota demo), `app` + `views/` (Coach, Habits, Analyse a match, Model report) |
 | `scripts/` | Thin command-line entry points |
+| `deploy/` | Hosted demo: entry point, pinned requirements, bundle URL and checksum |
 | `tests/` | pytest, including leakage tests and a real-match fixture |
 | `DECISIONS.md` | Every design choice and experiment, with numbers |
 | `FEATURES.md` | Each model feature, its time window, and why it can't leak |

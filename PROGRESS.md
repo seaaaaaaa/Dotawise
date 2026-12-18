@@ -150,3 +150,15 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
 - OpenDota level-ups rebuilt from XP (`normalize.LEVEL_XP`, `levels_from_xp`); `lvl6_diff` no
   longer null for OpenDota games. OpenDota client now at 54 calls/minute (90% of 60).
 - Coverage before parse requests: 5%. 469 OpenDota calls, 0 STRATZ calls. 6 new tests.
+
+## Public demo page (2026-12-18)
+- "Analyse a match" page (D38): paste any match id or link; OpenDota fetch, parse request when
+  needed, hero choice, story, curve, turning points with SHAP reasons, this game against winning
+  Crusader players. Also in the private app.
+- `public.py` (input parsing, warnings, shared rate-limited client, schema), `Benchmarks.save` /
+  `load` / `match_players`, `scripts/export_public.py` (2.6 MB bundle), `DOTAWISE_PUBLIC=1`.
+- Model report runs from the bundle (saved SHAP reliance table). 12 new tests; checked public
+  and private apps with the agent API and in the browser.
+- Hosting prepared (D39): `deploy/` entry point with pinned requirements, bundle on a GitHub
+  release with a checked sha256, cache pruning. Tested from a clean Python 3.12 install of only
+  `deploy/requirements.txt`: download, checksum, analysis and model report all work. 3 new tests.

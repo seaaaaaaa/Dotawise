@@ -20,6 +20,9 @@ STATE_DB = DATA_DIR / "crawl_state.sqlite"
 LOG_DIR = DATA_DIR / "logs"
 
 MY_ACCOUNT_ID = int(os.environ.get("DOTAWISE_ACCOUNT_ID", "1224782741"))
+# Public demo (D38): only the "Analyse a match" and "Model report" pages, run from the small
+# bundle scripts/export_public.py writes (point DOTAWISE_DATA_DIR at it).
+PUBLIC = os.environ.get("DOTAWISE_PUBLIC", "") == "1"
 
 # Patch 7.42 / 7.42a on STRATZ (SPEC §2). After a new major patch the refresh job
 # (scripts/refresh_patch.py) writes the active ids to data/state/patch.json (DECISIONS D24).

@@ -15,7 +15,9 @@ Post-match only: these use whole-game data and never feed the win-probability mo
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -288,6 +290,33 @@ class Benchmarks:
         )
         g = self._add_key_item(g, purchases)
         return self.standardise(self._long(g))
+
+    def match_players(self, t: dict[str, pl.DataFrame], match_id: int) -> pl.DataFrame:
+        """All ten players of one match, standardised like `my_games` (for the public page)."""
+        g, purchases = game_metrics(t, pl.Series([match_id], dtype=pl.Int64))
+        return self.standardise(self._long(self._add_key_item(g, purchases)))
+
+    # ------------------------------------------------------------ persistence (public demo)
+
+    def save(self, d: Path) -> None:
+        """Peer statistics only: aggregates over Crusader winners, no match or player rows."""
+        d.mkdir(parents=True, exist_ok=True)
+        self.peers.write_parquet(d / "peers.parquet")
+        self.pos_peers.write_parquet(d / "pos_peers.parquet")
+        self.items.write_parquet(d / "items.parquet")
+        pri = [{"role": r, "metric": m, **v} for (r, m), v in self.priors.items()]
+        (d / "meta.json").write_text(json.dumps({"n_matches": self.n_matches, "priors": pri}))
+
+    @classmethod
+    def load(cls, d: Path) -> Benchmarks:
+        meta = json.loads((d / "meta.json").read_text())
+        return cls(
+            peers=pl.read_parquet(d / "peers.parquet"),
+            pos_peers=pl.read_parquet(d / "pos_peers.parquet"),
+            items=pl.read_parquet(d / "items.parquet"),
+            priors={(p.pop("role"), p.pop("metric")): p for p in meta["priors"]},
+            n_matches=int(meta["n_matches"]),
+        )
 
     def gaps(self, mine: pl.DataFrame, role: str, hero_id: int | None = None) -> pl.DataFrame:
         """Shrunk estimate per metric for my role group (and one hero, if given).

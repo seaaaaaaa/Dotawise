@@ -1,0 +1,251 @@
+"""Public demo: analyse any visitor's match from OpenDota (DECISIONS D38).
+
+Nothing here touches STRATZ. A visitor's match is fetched from OpenDota, converted to the
+canonical tables (D7) and scored by the saved model; D37 showed the model is as accurate on
+OpenDota data. The page ships only small artifacts (model, benchmark peer statistics, the tables'
+empty schema, report JSONs), written by scripts/export_public.py.
+
+OpenDota is shared by every visitor, so one client is shared behind a lock: GETs stay under 54 a
+minute (opendota.MIN_INTERVAL), parse requests are spaced PARSE_SPACING apart and capped per hour.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import shutil
+import tarfile
+import tempfile
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+import requests
+
+from .config import DATA_DIR, MIN_DURATION_S
+from .normalize import constants
+from .opendota import OpenDota, is_parsed
+from .source_check import opendota_tables
+from .tables import TABLE_NAMES
+
+PUBLIC_DIR = DATA_DIR / "public"
+SCHEMA_DIR = PUBLIC_DIR / "schema"
+BENCH_DIR = PUBLIC_DIR / "benchmarks"
+
+OD_TRAIN_PATCHES = frozenset({61})  # OpenDota's patch index for 7.42 (all 230 cached matches)
+OD_ALL_DRAFT = 22
+OD_LOBBIES = {0: "normal", 7: "ranked"}
+TRAIN_GAME_VERSION = 191  # STRATZ id for 7.42: sets the XP trickle and level thresholds
+MEDALS = ["Herald", "Guardian", "Crusader", "Archon", "Legend", "Ancient", "Divine", "Immortal"]
+PARSE_SPACING = 13.0  # seconds between parse requests (autoparse.PARSE_SPACING)
+PARSES_PER_HOUR = 60  # across all visitors
+CACHE_KEEP = 200  # newest OpenDota responses kept on the host's disk (each ~1-3 MB)
+BUNDLE_MARK = ".bundle_sha256"
+BUNDLE_PARTS = ("models", "public", "reports")  # what the release archive holds (D39)
+PARSES_PER_SESSION = 3
+
+
+def parse_match_id(text: str) -> int | None:
+    """A match id from what a visitor pastes: the id itself, or an OpenDota, STRATZ or Dotabuff
+    match link. Dota match ids are 9 to 11 digits."""
+    s = (text or "").strip()
+    m = re.search(r"matches?/(\d{9,11})", s) or re.fullmatch(r"(\d{9,11})", s)
+    return int(m.group(1)) if m else None
+
+
+def medal_of(rank_tier: int | None) -> str | None:
+    if not rank_tier or not 1 <= rank_tier // 10 <= len(MEDALS):
+        return None
+    return MEDALS[rank_tier // 10 - 1]
+
+
+def average_medal(raw: dict[str, Any]) -> str | None:
+    """Medal of the players' mean rank tier (the ones that show a rank), like STRATZ's average."""
+    ranks = [p["rank_tier"] for p in raw.get("players") or [] if p.get("rank_tier")]
+    return medal_of(round(sum(ranks) / len(ranks))) if ranks else None
+
+
+def match_warnings(raw: dict[str, Any]) -> list[str]:
+    """Ways this match differs from the games the model was trained and tested on. Shown above
+    the analysis; none of them blocks it."""
+    out = []
+    if raw.get("game_mode") != OD_ALL_DRAFT or raw.get("lobby_type") not in OD_LOBBIES:
+        out.append(
+            "This isn't a normal or ranked All Pick match. The model was trained on those only, "
+            "so treat its estimates as rough."
+        )
+    if raw.get("patch") not in OD_TRAIN_PATCHES:
+        out.append(
+            "This match is from a different patch than the model (7.42). Hero and item balance "
+            "differ, so the estimates may be off."
+        )
+    if (raw.get("duration") or 0) < MIN_DURATION_S:
+        out.append("Games under 15 minutes aren't in the training data.")
+    medal = average_medal(raw)
+    if medal is not None and medal not in MEDALS[:4]:
+        out.append(
+            f"The average rank here is {medal}. The model was trained on Herald to Archon games, "
+            "so it may misjudge how fast a lead turns into a win at this level."
+        )
+    return out
+
+
+@dataclass(frozen=True)
+class Player:
+    slot: int
+    hero_id: int
+    hero: str
+    is_radiant: bool
+
+    @property
+    def label(self) -> str:
+        return f"{self.hero} ({'Radiant' if self.is_radiant else 'Dire'})"
+
+
+def players_of(t: dict[str, pl.DataFrame]) -> list[Player]:
+    """The ten players by slot, named by hero only (no player names on a public page)."""
+    names = constants()["hero_dname"]
+    rows = t["players"].sort("slot").select("slot", "hero_id", "is_radiant").to_dicts()
+    return [
+        Player(int(r["slot"]), int(r["hero_id"]), names.get(int(r["hero_id"]), str(r["hero_id"])),
+               bool(r["is_radiant"]))
+        for r in rows
+    ]  # fmt: skip
+
+
+def load_schema(schema_dir: Path = SCHEMA_DIR) -> dict[str, pl.DataFrame]:
+    """Empty frames with the training tables' columns and types (saved by export_public)."""
+    return {
+        k: pl.read_parquet(f) for k in TABLE_NAMES if (f := schema_dir / f"{k}.parquet").exists()
+    }  # noqa: E501
+
+
+def save_schema(t: dict[str, pl.DataFrame], schema_dir: Path = SCHEMA_DIR) -> None:
+    schema_dir.mkdir(parents=True, exist_ok=True)
+    for k in TABLE_NAMES:
+        if k in t:
+            t[k].clear().write_parquet(schema_dir / f"{k}.parquet")
+
+
+def match_tables(raw: dict[str, Any], like: dict[str, pl.DataFrame]) -> dict[str, pl.DataFrame]:
+    """Canonical tables for one parsed OpenDota match, in the training tables' schema."""
+    gv = TRAIN_GAME_VERSION if raw.get("patch") in OD_TRAIN_PATCHES else None
+    t = opendota_tables([raw], {int(raw["match_id"]): gv}, like=like)
+    for k, ref in like.items():  # same column types as training, so the features code agrees
+        if k in t:
+            t[k] = t[k].select([pl.col(c).cast(dt, strict=False) for c, dt in ref.schema.items()]
+                               + [c for c in t[k].columns if c not in ref.schema])  # fmt: skip
+    return t
+
+
+class SharedOpenDota:
+    """One OpenDota client for all visitors: a lock around every call, spaced parse requests,
+    and an hourly cap on them."""
+
+    def __init__(self, od: OpenDota | None = None, per_hour: int = PARSES_PER_HOUR) -> None:
+        self.od = od or OpenDota()
+        self.lock = threading.Lock()
+        self.per_hour = per_hour
+        self.parses: deque[float] = deque()
+        self.requested: set[int] = set()
+
+    def match(self, match_id: int, fresh: bool = False) -> dict[str, Any] | None:
+        with self.lock:
+            out = self.od.match(match_id, fresh=fresh)
+            cache_dir = getattr(self.od, "cache_dir", None)
+            if cache_dir is not None:
+                prune_cache(cache_dir)
+            return out
+
+    def parse_budget_left(self, now: float | None = None) -> int:
+        now = time.time() if now is None else now
+        while self.parses and now - self.parses[0] > 3600:
+            self.parses.popleft()
+        return self.per_hour - len(self.parses)
+
+    def request_parse(self, match_id: int) -> str:
+        """'requested', 'already' (asked before), or 'busy' (hourly cap reached)."""
+        with self.lock:
+            if match_id in self.requested:
+                return "already"
+            if self.parse_budget_left() <= 0:
+                return "busy"
+            wait = (self.parses[-1] + PARSE_SPACING - time.time()) if self.parses else 0
+            if wait > 0:
+                time.sleep(wait)
+            self.od.request("POST", f"/request/{match_id}", ttl=0)
+            self.parses.append(time.time())
+            self.requested.add(match_id)
+            return "requested"
+
+
+def prune_cache(cache_dir: Path, keep: int = CACHE_KEEP) -> int:
+    """Delete all but the `keep` newest cached responses, so a hosted demo's disk stays small.
+    Returns how many files were deleted."""
+    files = sorted(cache_dir.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    for f in files[keep:]:
+        f.unlink(missing_ok=True)
+    return max(len(files) - keep, 0)
+
+
+def write_bundle_archive(bundle: Path, archive: Path) -> str:
+    """Pack the parts of an exported bundle the demo needs into a .tar.gz; returns its sha256."""
+    with tarfile.open(archive, "w:gz") as tar:
+        for part in BUNDLE_PARTS:
+            tar.add(bundle / part, arcname=part)
+    return hashlib.sha256(archive.read_bytes()).hexdigest()
+
+
+def _download(url: str) -> bytes:
+    r = requests.get(url, timeout=120)
+    r.raise_for_status()
+    return r.content
+
+
+def ensure_bundle(
+    dest: Path, url: str, sha256: str, fetch: Callable[[str], bytes] = _download
+) -> bool:
+    """Make sure the public bundle with this checksum is unpacked at `dest` (D39).
+
+    Downloads the release archive only when `dest` holds no bundle or another version, checks its
+    sha256 before unpacking (the model is a pickle, so an unchecked file must never be loaded), and
+    swaps the folder in whole. Returns True when it downloaded."""
+    mark = dest / BUNDLE_MARK
+    if mark.exists() and mark.read_text().strip() == sha256:
+        return False
+    data = fetch(url)
+    got = hashlib.sha256(data).hexdigest()
+    if got != sha256:
+        raise ValueError(f"bundle checksum mismatch: expected {sha256[:12]}, got {got[:12]}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(dir=dest.parent, prefix=".bundle-"))
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        tar.extractall(tmp, filter="data")  # refuses absolute paths, "..", links outside
+    (tmp / BUNDLE_MARK).write_text(sha256)
+    if dest.exists():
+        shutil.rmtree(dest)
+    tmp.rename(dest)
+    return True
+
+
+__all__ = [
+    "Player",
+    "SharedOpenDota",
+    "average_medal",
+    "ensure_bundle",
+    "is_parsed",
+    "load_schema",
+    "match_tables",
+    "match_warnings",
+    "parse_match_id",
+    "players_of",
+    "prune_cache",
+    "save_schema",
+    "write_bundle_archive",
+]

@@ -1,10 +1,18 @@
-"""Streamlit pieces shared by the Coach and Habits pages."""
+"""Streamlit pieces shared by the Coach, Habits and Analyse pages."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+import numpy as np
+import plotly.graph_objects as go
+import polars as pl
 import streamlit as st
 
-from .coaching import FOCUS_P, WATCH_P, Focus
+from .coaching import FOCUS_P, WATCH_P, CurveFacts, Focus, plain, why_it_moved
+from .explain import MIN_DRIVER_PTS
+from .moments import KeyMoment
+from .progress import load_reviews, review_summary, save_review
 
 HABITS_PAGE = "views/habits.py"  # path relative to app.py, for st.page_link
 
@@ -50,3 +58,147 @@ def show_suggestions(
             st.caption(f"Clearly ahead of the winners' average ({FOCUS_P:.0%}+ likely).")
             for f in s["keep"]:
                 st.markdown(f"**{f.title}.** {f.target}")
+
+
+def show_game(
+    minutes: Sequence[int] | np.ndarray,
+    p_my: np.ndarray,
+    moments: list[KeyMoment],
+    facts: CurveFacts,
+    story: list[str],
+) -> None:
+    """How the game went: the story, four numbers and the win-chance curve with turning points."""
+    with st.container(border=True):
+        st.subheader("How the game went", icon=":material/summarize:", anchor=False)
+        st.markdown("\n".join(f"- {s}" for s in story))
+
+    with st.grid(4):
+        st.metric(
+            "Win chance at 10:00",
+            "—" if facts.at_10 is None else f"{facts.at_10:.0%}",
+            border=True,
+            help="Your team's chance of winning at 10:00, as estimated from the game state.",
+        )
+        st.metric(f"Lowest · {facts.low_min}:00", f"{facts.low:.0%}", border=True)
+        st.metric(f"Highest · {facts.high_min}:00", f"{facts.high:.0%}", border=True)
+        st.metric(
+            "Decided from",
+            "Whole game" if facts.settled is None else f"{facts.settled}:00",
+            border=True,
+            help="The last minute the win chance crossed 50%; it stayed on one side afterwards.",
+        )
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=list(minutes),
+            y=p_my * 100,
+            mode="lines",
+            name="Your team's win chance",
+            line={"width": 3},
+            hovertemplate="%{x}:00 — %{y:.0f}%<extra></extra>",
+        )
+    )
+    fig.add_hline(y=50, line_dash="dot", line_color="gray", annotation_text="even")
+    for i, km in enumerate(moments, 1):
+        fig.add_trace(
+            go.Scatter(
+                x=[km.minute],
+                y=[km.p_after * 100],
+                mode="markers+text",
+                text=[str(i)],
+                textposition="top center",
+                marker={"size": 14, "color": "#d62728" if km.delta < 0 else "#2ca02c"},
+                name=f"Turning point {i}",
+                hovertext=km.headline(),
+                hoverinfo="text",
+                showlegend=False,
+            )
+        )
+    fig.update_layout(
+        yaxis={"range": [0, 100], "title": "Your team's win chance (%)"},
+        xaxis={"title": "Minute"},
+        height=360,
+        margin={"t": 10, "b": 40},
+    )
+    st.plotly_chart(fig, width="stretch", alt="Win chance by minute. " + " ".join(story[:3]))
+
+
+def show_turning_points(moments: list[KeyMoment], review_match: int | None = None) -> None:
+    """One card per turning point. With `review_match`, each card has the "Was this moment
+    useful?" review (the owner's Coach page only; never on the public page)."""
+    st.subheader("Turning points", icon=":material/timeline:", anchor=False)
+    st.caption(
+        "The minutes where your team's win chance moved most (numbered on the chart). Any of the "
+        "ten players can move it, so these show where the game turned, not who was at fault."
+    )
+    if not moments:
+        st.info("No single minute swung the game: it moved gradually.", icon=":material/info:")
+    reviews = load_reviews() if review_match is not None else None
+    for i, km in enumerate(moments, 1):
+        pts = km.delta * 100
+        with st.container(border=True):
+            left, right = st.columns([1, 3], gap="medium")
+            left.metric(
+                f"#{i} · {km.minute}:00",
+                f"{km.p_after:.0%}",
+                delta=f"{pts:+.0f} pts",
+                help="Your team's win chance after this minute, and how much it moved in it.",
+            )
+            with right:
+                verb = "rose" if pts > 0 else "fell"
+                st.markdown(f"**Win chance {verb} from {km.p_before:.0%} to {km.p_after:.0%}.**")
+                if km.notes:
+                    st.markdown("\n".join(f"- {n}" for n in km.notes))
+                else:
+                    st.caption("No fights, buildings, Roshan or big items in this minute.")
+                why = why_it_moved(km.drivers, pts)
+                if why:
+                    st.markdown(f"**What the model reacted to:** {why}")
+                with st.container(horizontal=True, vertical_alignment="bottom"):
+                    pick, verdict = None, None
+                    if reviews is not None:
+                        done = reviews.filter(
+                            (pl.col("match_id") == review_match) & (pl.col("minute") == km.minute)
+                        )
+                        verdict = None if done.height == 0 else bool(done["useful"][0])
+                        pick = st.segmented_control(
+                            "Was this moment useful?",
+                            ["Useful", "Not useful"],
+                            default=None
+                            if verdict is None
+                            else ("Useful" if verdict else "Not useful"),
+                            key=f"r{review_match}_{km.minute}",
+                        )
+                    _breakdown(km, key=f"p{review_match}_{km.minute}")
+                changed = pick is not None and (verdict is None or (pick == "Useful") != verdict)
+                if review_match is not None and changed:
+                    save_review(review_match, km.minute, pick == "Useful")
+                    st.rerun()
+    if review_match is not None:
+        rs = review_summary()
+        if rs["moments"]:
+            st.caption(
+                f"Your review so far: {rs['useful']} of {rs['moments']} turning points marked "
+                f"useful ({rs['hit_rate']:.0%}) across {rs['games']} games."
+            )
+
+
+def _breakdown(km: KeyMoment, key: str) -> None:
+    drv = [(g, v) for g, v in km.drivers if abs(v) >= MIN_DRIVER_PTS]
+    if not drv:
+        return
+    with st.popover("Full breakdown", icon=":material/bar_chart:", key=key):
+        st.markdown(
+            "  \n".join(
+                f"{':green' if v > 0 else ':red'}[**{v:+.0f}**] {_cap(plain(g))}" for g, v in drv
+            )
+        )
+        st.caption(
+            "Win-chance points per group of model inputs (exact SHAP values; they add up to the "
+            "swing). This explains the model, not a player."
+        )
+
+
+def _cap(s: str) -> str:
+    return s[:1].upper() + s[1:]

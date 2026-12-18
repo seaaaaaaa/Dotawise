@@ -1,0 +1,14 @@
+# Hosted demo only (D39): the app's runtime dependencies, pinned to the versions in uv.lock so the
+# pickled model loads exactly as trained. No dev tools, no TabPFN.
+duckdb==2.0.1
+lightgbm==4.7.0
+numpy==2.5.5
+pandas==3.1.2
+plotly==7.2.0
+polars==2.2.0
+pyarrow==26.0.1
+python-dotenv==1.2.4
+requests==2.34.2
+scikit-learn==1.10.0
+scipy==1.18.1
+streamlit==1.68.0

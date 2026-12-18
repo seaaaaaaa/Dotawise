@@ -452,3 +452,47 @@ minute boundaries; on the 149 matches `lvl6_diff` now differs in 7% of rows inst
 For the demo: the model can be used on OpenDota matches as is; the real constraints are parse
 coverage (most matches need a parse request first) and OpenDota's rate limits, which pushed back
 below the published 60 calls/minute.
+
+## D38 — Public demo: "Analyse a match" on OpenDota data (2026-12-18)
+A page anyone can use with their own match id, built on D37 (the model is as accurate on
+OpenDota data).
+- **OpenDota only, never STRATZ.** Visitors' traffic must not spend the STRATZ token's budget,
+  and STRATZ's terms are for my own use. One OpenDota client is shared by all sessions behind a
+  lock (`public.SharedOpenDota`), so GETs stay under 54/minute in total.
+- **Parse requests are rationed**: 3 per visit, 60 per hour in total, 13 s apart. D37 saw
+  OpenDota answer 429 to parse requests sent faster.
+- **One game only, no habits.** Habits need many games of one player and shrinkage priors; a
+  visitor's history would need many more calls. The page keeps the story, curve, turning points
+  and this game against winning Crusader players; review buttons stay on my Coach page only.
+- **Mismatches are warnings, not refusals** (mode, patch, length, rank): the analysis still
+  runs, with the caveat stated.
+- **Privacy**: players are shown by hero only; nothing a visitor enters is stored except
+  OpenDota's public match JSON in the client cache.
+- **Small bundle, no data**: `scripts/export_public.py` writes the model, benchmark peer
+  statistics (`Benchmarks.save`: means, spreads and counts over Crusader winners, plus the
+  shrinkage priors), empty-schema Parquet files so OpenDota tables get the training column
+  types, the report JSONs, and the Model report's SHAP reliance table. 2.6 MB in total.
+  `DOTAWISE_PUBLIC=1` shows only "Analyse a match" and "Model report".
+- Shared rendering (`ui.show_game`, `ui.show_turning_points`) keeps the Coach and Analyse pages
+  identical in wording and layout.
+Hosting: D39.
+
+## D39 — Hosting the demo on Streamlit Community Cloud (2026-12-18)
+- **Host**: Streamlit Community Cloud, free and deployed from the public GitHub repo. Entry point
+  `deploy/streamlit_app.py` sets public mode and runs the normal app, so there is one app, not a
+  copy.
+- **Dependencies**: `deploy/requirements.txt` sits next to the entry point, so Community Cloud uses
+  it instead of the root `uv.lock` (it searches the entry point's folder first). It lists only the
+  runtime packages, pinned to the `uv.lock` versions because the model is a pickle; no dev tools,
+  no TabPFN. `packages.txt` adds `libgomp1`, which LightGBM's Linux wheel loads. Python 3.12, the
+  version the model was trained and checked with.
+- **Bundle as a release asset, not in git**: `data/` stays gitignored. `export_public.py
+  --archive` packs `models/`, `public/` and `reports/` (1.1 MB; the OpenDota cache is left out)
+  and prints its sha256. It is uploaded to a GitHub release tagged `bundle-<model>`, and
+  `deploy/bundle.json` names the URL and checksum. A new model only changes that file.
+- **Checked before loading**: the server downloads the archive once (`st.cache_resource`),
+  refuses it if the sha256 differs (the model is a pickle, so an unchecked file is never loaded),
+  unpacks with tarfile's `data` filter, and swaps the folder in whole.
+- **Disk**: the host keeps only the 200 newest OpenDota responses (`public.prune_cache`).
+- Publishing the model file was the owner's decision (2026-12-18). It holds no match or player
+  data.

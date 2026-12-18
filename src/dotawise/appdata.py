@@ -1,4 +1,4 @@
-"""Cached loaders shared by the app's pages (one cache for Coach and Habits)."""
+"""Cached loaders shared by the app's pages (one cache for Coach, Habits and Analyse)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ import polars as pl
 import streamlit as st
 
 from .benchmarks import Benchmarks
-from .config import MY_ACCOUNT_ID, TABLES_DIR
+from .config import MY_ACCOUNT_ID, PUBLIC, TABLES_DIR
 from .pipeline import latest_model_dir, load_tables
+from .public import BENCH_DIR, SharedOpenDota, load_schema
 from .winprob import load
 
 
@@ -52,3 +53,32 @@ def get_tables() -> dict[str, pl.DataFrame]:
 
 def get_bench() -> tuple[Benchmarks, pl.DataFrame]:
     return _bench(tables_stamp())
+
+
+# ---------------------------------------------------------------- Analyse a match (D38)
+# The public bundle has no tables: peer statistics and the tables' schema come from files that
+# scripts/export_public.py writes. Running privately, they come from the live tables.
+
+
+@st.cache_resource
+def get_opendota() -> SharedOpenDota:
+    """One OpenDota client for every visitor (shared throttle and parse budget)."""
+    return SharedOpenDota()
+
+
+@st.cache_resource
+def _peer_bench(stamp: float) -> Benchmarks:
+    return Benchmarks.load(BENCH_DIR) if PUBLIC else _bench(stamp)[0]
+
+
+@st.cache_resource
+def _schema(stamp: float) -> dict[str, pl.DataFrame]:
+    return load_schema() if PUBLIC else {k: v.clear() for k, v in _tables(stamp).items()}
+
+
+def get_peer_bench() -> Benchmarks:
+    return _peer_bench(0.0 if PUBLIC else tables_stamp())
+
+
+def get_schema() -> dict[str, pl.DataFrame]:
+    return _schema(0.0 if PUBLIC else tables_stamp())

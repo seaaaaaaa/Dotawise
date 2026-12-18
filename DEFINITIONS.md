@@ -78,3 +78,18 @@
 - **Habit score** (weekly chart): mean direction-adjusted z of my games that week (up = better).
 - **Key-moment review**: each moment marked useful / not useful on the page; hit rate = useful /
   reviewed (latest verdict per moment), stored in data/reviews/key_moments.csv.
+
+## Analyse a match (public page, D38)
+- **Match input**: a 9–11 digit match id, or an OpenDota, STRATZ or Dotabuff match link.
+  Shareable: the match and the chosen hero are kept in the URL (`?match=…&hero=…`).
+- **Parsed**: OpenDota has minute-by-minute data for the match (`opendota.is_parsed`). Unparsed
+  matches can be sent for parsing: up to 3 per visit and 60 per hour across all visitors, 13 s
+  apart.
+- **Warnings** (shown, never blocking): not normal/ranked All Pick; patch other than 7.42
+  (OpenDota patch 61); under 15 minutes; average rank (mean of the players' rank tiers) above
+  Archon.
+- **Notes for the next game**: role measures a full spread or more below winning Crusader
+  players in this one game (as "From this game" on the Coach page). The table's "Below average"
+  uses half a spread, so smaller gaps show there only.
+- **Position**: estimated from lanes and farm (OpenDota has no positions), as for my own
+  OpenDota games.
