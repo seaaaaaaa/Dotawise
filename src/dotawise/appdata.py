@@ -8,11 +8,13 @@ from typing import Any
 import polars as pl
 import streamlit as st
 
-from .benchmarks import Benchmarks
-from .config import MY_ACCOUNT_ID, PUBLIC, TABLES_DIR
+from .benchmarks import Benchmarks, medal_counts, nearest_medal, rank_medals
+from .config import DATA_DIR, MY_ACCOUNT_ID, PUBLIC, TABLES_DIR
 from .pipeline import latest_model_dir, load_tables
-from .public import BENCH_DIR, SharedOpenDota, load_schema
+from .public import BENCH_DIR, RANK_BENCH_DIR, SharedOpenDota, load_schema
 from .winprob import load
+
+HIGH_TABLES = DATA_DIR / "high_rank" / "tables"  # Legend+ collection (D41)
 
 
 @st.cache_resource
@@ -74,6 +76,42 @@ def _peer_bench(stamp: float) -> Benchmarks:
 @st.cache_resource
 def _schema(stamp: float) -> dict[str, pl.DataFrame]:
     return load_schema() if PUBLIC else {k: v.clear() for k, v in _tables(stamp).items()}
+
+
+@st.cache_data
+def _high_tables(stamp: float) -> dict[str, pl.DataFrame] | None:
+    return load_tables(HIGH_TABLES) if (HIGH_TABLES / "matches.parquet").exists() else None
+
+
+def _table_sets(stamp: float) -> list[dict[str, pl.DataFrame]]:
+    high = _high_tables(stamp)
+    return [_tables(stamp)] + ([high] if high is not None else [])
+
+
+@st.cache_data
+def _rank_medals(stamp: float) -> list[int]:
+    if PUBLIC:
+        return sorted(int(d.name) for d in RANK_BENCH_DIR.glob("*") if d.name.isdigit())
+    return rank_medals(medal_counts(*_table_sets(stamp)))
+
+
+@st.cache_resource(show_spinner="Preparing the comparison for this rank…")
+def _rank_bench(medal: int, stamp: float) -> Benchmarks:
+    if PUBLIC:
+        return Benchmarks.load(RANK_BENCH_DIR / str(medal))
+    sets = _table_sets(stamp)
+    t = max(sets, key=lambda t: medal_counts(t).get(medal, 0))
+    return Benchmarks().fit(t, medal=medal)
+
+
+def get_rank_bench(medal: int | None) -> Benchmarks:
+    """Winners at this match's average medal, or the nearest medal with enough games (D42).
+    Falls back to the Crusader benchmark if no per-medal benchmarks exist."""
+    stamp = 0.0 if PUBLIC else tables_stamp()
+    avail = _rank_medals(stamp)
+    if not avail:
+        return get_peer_bench()
+    return _rank_bench(nearest_medal(medal, avail), stamp)
 
 
 def get_peer_bench() -> Benchmarks:

@@ -1,8 +1,8 @@
 """Coach page: one game read like a coach would (D34).
 
 Order: how the game went (summary and curve), the turning points with what the model reacted to,
-suggestions on this hero (D35), how this game compares with winning Crusader players, then method
-details folded away. Suggestions that hold across heroes live on the Habits page.
+suggestions on this hero (D35), how this game compares with winning Crusader players, the ward map
+(D43), then method details folded away. Suggestions that hold across heroes live on the Habits page.
 """
 
 from __future__ import annotations
@@ -26,7 +26,13 @@ from dotawise.moments import key_moments, my_team_curve
 from dotawise.normalize import constants
 from dotawise.patch import model_warning
 from dotawise.pipeline import score_and_explain
-from dotawise.ui import HABITS_PAGE, show_game, show_suggestions, show_turning_points
+from dotawise.ui import (
+    HABITS_PAGE,
+    show_game,
+    show_suggestions,
+    show_turning_points,
+    show_ward_map,
+)
 
 
 def game_list(t: dict[str, pl.DataFrame]) -> pl.DataFrame:
@@ -174,6 +180,17 @@ else:
             alt=f"Shrunk estimates of your {role} measures on {g['hero']} with 90% ranges",
         )
 
+# ---------------------------------------------------------------- wards (D43)
+show_ward_map(
+    bench,
+    ev.filter(pl.col("slot") == g["slot"]),
+    bool(g["is_radiant"]),
+    int(mrow["pos"][0]) if mrow.height and mrow["pos"][0] is not None else None,
+    "Crusader",
+    int(g["duration_s"]),
+    key="coach_wards",
+)
+
 # ---------------------------------------------------------------- method
 with st.expander("How this page works", icon=":material/help:"):
     n = meta["n_matches"]
@@ -198,6 +215,12 @@ with st.expander("How this page works", icon=":material/help:"):
         "**Focus and comparison.** Measured against winning Crusader players on the same hero "
         "and position this patch. Your averages are shrunk towards theirs until your games "
         "show a clear difference, so one unusual game doesn't set your focus."
+    )
+    st.markdown(
+        "**Ward map.** Wards of winning Crusader players in the same position and on the same "
+        "side, counted on small squares of the map, separately for observers and sentries and "
+        "for before 10:00, 10:00 to 20:00 and after 20:00. The busiest squares are the fewest "
+        "that together hold half of those wards."
     )
     t20 = meta["test"]["lightgbm"].get("20", {})
     if "log_loss" in t20:

@@ -57,8 +57,13 @@ LIMIT_FRACTION = 0.9
 # Match filters (see DEFINITIONS.md). All are pre-match facts except the quality filters.
 ALL_DRAFT_MODE = "ALL_PICK_RANKED"  # Dota game_mode 22 = All Draft (ranked or normal lobby)
 ALLOWED_LOBBIES = frozenset({"UNRANKED", "RANKED"})  # normal matchmaking, ranked matchmaking
-TRAIN_MEDALS = frozenset({1, 2, 3, 4})  # Herald..Archon, from the match's average `rank`
+# Medals the crawl keeps, from the match's average `rank`: Herald..Archon. The Legend+ collection
+# (scripts/high_rank.py, D41) sets DOTAWISE_MEDALS=5,6,7,8 for its own data folder.
+TRAIN_MEDALS = frozenset(int(x) for x in os.environ.get("DOTAWISE_MEDALS", "1,2,3,4").split(","))
 CRUSADER_MEDAL = 3
+MEDAL_NAMES = (
+    "Herald", "Guardian", "Crusader", "Archon", "Legend", "Ancient", "Divine", "Immortal"
+)  # fmt: skip
 BAD_LEAVER = frozenset(
     {"DISCONNECTED_TOO_LONG", "ABANDONED", "AFK", "NEVER_CONNECTED", "NEVER_CONNECTED_TOO_LONG"}
 )

@@ -217,3 +217,38 @@ def test_new_round_requeues_players_and_revives_patch_skips(tmp_path):
     st = dict(con.execute("SELECT match_id, status FROM matches").fetchall())
     assert st == {10: "kept", 11: "pending", 12: "skipped", 13: "kept"}
     assert con.execute("SELECT COUNT(*) FROM players WHERE status='queued'").fetchone()[0] == 2
+
+
+def test_seeded_match_gets_prematch_facts(tmp_path, monkeypatch):
+    """A match seeded by id (no listing row) has its rank and patch filled by the detail step,
+    and a Legend+ bracket keeps a rank-55 match the default bracket rejects (D41)."""
+    import dotawise.filters as filters
+
+    monkeypatch.setattr(filters, "TRAIN_MEDALS", frozenset({5, 6, 7, 8}))
+    con = connect(tmp_path / "s.sqlite")
+    con.execute(
+        "INSERT INTO matches(match_id, status, found_depth, first_seen_at) "
+        "VALUES (7, 'pending', 0, 0)"
+    )
+
+    class OneMatch(FakeStratz):
+        def match_details(self, ids):
+            return {i: full_match(i, rank=55) for i in ids}
+
+    Crawler(OneMatch(), con, raw_dir=tmp_path / "raw").detail_step()
+    row = con.execute("SELECT status, rank, game_version_id, game_mode FROM matches").fetchone()
+    assert row == ("kept", 55, 191, "ALL_PICK_RANKED")
+    assert detail_reason(full_match(1, rank=33)) == "bracket"
+
+
+def test_medal_bracket_from_environment(monkeypatch):
+    import importlib
+
+    import dotawise.config as cfg
+
+    monkeypatch.setenv("DOTAWISE_MEDALS", "5,6,7,8")
+    try:
+        assert {5, 6, 7, 8} == importlib.reload(cfg).TRAIN_MEDALS
+    finally:
+        monkeypatch.delenv("DOTAWISE_MEDALS")
+        assert {1, 2, 3, 4} == importlib.reload(cfg).TRAIN_MEDALS

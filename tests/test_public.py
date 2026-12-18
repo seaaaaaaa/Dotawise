@@ -275,3 +275,15 @@ def test_account_status_404_is_unknown():
             raise requests.HTTPError(response=r)
 
     assert SharedOpenDota(NotFound()).account_status(1) == "unknown"  # type: ignore[arg-type]
+
+
+def test_average_medal_number():
+    from dotawise.public import average_medal, average_medal_number
+
+    raw = {"players": [{"rank_tier": r} for r in (75, 75, 80, None)]}
+    assert average_medal_number(raw) == 7 and average_medal(raw) == "Divine"  # 1 of 3 Immortal
+    mostly = [80, 80, 75, 80, 74, 80, 80, 80, 80, 80]  # a real Immortal game, mean 78.9
+    assert average_medal_number({"players": [{"rank_tier": r} for r in mostly]}) == 8
+    assert average_medal_number({"players": [{"rank_tier": 80}]}) == 8
+    assert average_medal_number({"players": [{}]}) is None
+    assert average_medal({"players": []}) is None

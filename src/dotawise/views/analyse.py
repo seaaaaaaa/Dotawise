@@ -1,9 +1,10 @@
-"""Analyse a match: any visitor's game, read from OpenDota (D38, D40).
+"""Analyse a match: any visitor's game, read from OpenDota (D38, D40, D42).
 
 The same reading as the Coach page for one game (story, curve, turning points, this game against
-winning Crusader players), without habits across games or review buttons. A visitor finds the
-game from their account's recent games or pastes a match id. Nothing about the visitor is stored:
-only OpenDota's public match data, in the client's cache; account lookups stay in memory.
+winning players at the match's rank), without habits across games or review buttons. A visitor
+finds the game from their account's recent games or pastes a match id. Nothing about the visitor
+is stored: only OpenDota's public match data, in the client's cache; account lookups stay in
+memory.
 """
 
 from __future__ import annotations
@@ -15,14 +16,16 @@ import polars as pl
 import requests
 import streamlit as st
 
-from dotawise.appdata import get_model, get_opendota, get_peer_bench, get_schema
+from dotawise.appdata import get_model, get_opendota, get_rank_bench, get_schema
 from dotawise.coaching import curve_facts, game_story, game_vs_winners, this_game_notes
 from dotawise.moments import key_moments, my_team_curve
 from dotawise.patch import model_warning
 from dotawise.pipeline import score_and_explain
 from dotawise.public import (
+    MEDALS,
     PARSES_PER_SESSION,
     average_medal,
+    average_medal_number,
     is_parsed,
     is_steam_custom_url,
     match_tables,
@@ -32,13 +35,13 @@ from dotawise.public import (
     players_of,
     recent_games,
 )
-from dotawise.ui import show_game, show_turning_points
+from dotawise.ui import show_game, show_turning_points, show_ward_map
 
 st.title("Analyse a match")
 st.caption(
     "Pick one of your recent games, or paste a match ID, to see how the game turned and how your "
-    "game compares with winning Crusader players. Match data comes from OpenDota. Works best for "
-    "recent All Pick games on patch 7.42, Herald to Archon."
+    "game compares with winning players at the same rank. Match data comes from OpenDota. Works "
+    "best for recent All Pick games on patch 7.42."
 )
 
 model, meta = get_model()
@@ -236,7 +239,7 @@ end_min = int(raw.get("duration", 0) // 60)
 # ---------------------------------------------------------------- header
 st.header(f"{me.hero} · {'Win' if won else 'Loss'}", anchor=False)
 when = datetime.fromtimestamp(int(raw.get("start_time", 0)), UTC).strftime("%d %b %Y, %H:%M")
-medal = average_medal(raw)
+medal = average_medal(raw)  # name, for the caption
 st.caption(
     f"Match {mid} · {when} UTC · {end_min} min"
     + (f" · average rank {medal}" if medal else "")
@@ -258,21 +261,31 @@ show_game(minutes, p_my, moments, facts, story)
 show_turning_points(moments)
 
 # ---------------------------------------------------------------- against winning players
-bench = get_peer_bench()
+medal_n = average_medal_number(raw)
+bench = get_rank_bench(medal_n)
+peer = MEDALS[bench.medal - 1]
 rows = bench.match_players(t, mid).filter(pl.col("slot") == me.slot)
 role = rows["role_group"][0] if rows.height else None
 st.subheader(
-    "This game against winning Crusader players", icon=":material/compare_arrows:", anchor=False
+    f"This game against winning {peer} players", icon=":material/compare_arrows:", anchor=False
 )
 if role is None:
     st.info("No comparison for this game: the position couldn't be worked out.")
 else:
     item = bench.item_label(me.hero_id, rows.filter(pl.col("metric") == "key_item_min"))
+    if medal_n is None:
+        why = " This match shows no ranks, so it is compared with Crusader."
+    elif bench.medal != medal_n:
+        why = (
+            f" This match's average rank is {MEDALS[medal_n - 1]}; there are too few such games "
+            f"for a comparison, so it uses {peer}, the nearest rank with enough."
+        )
+    else:
+        why = f" {peer} is this match's average rank."
     st.caption(
-        f"Position estimated from lanes and farm: {role}. Compared with Crusader {role} players "
+        f"Position estimated from lanes and farm: {role}. Compared with {peer} {role} players "
         f"who won on {me.hero} this patch (or in the role, when there are too few on this hero). "
-        '"About average" means within half the usual spread among those players.'
-        + ("" if medal in (None, "Crusader") else f" This match's average rank is {medal}.")
+        '"About average" means within half the usual spread among those players.' + why
     )
     notes = this_game_notes(rows, role, {"key_item_min": item})
     if notes:
@@ -286,7 +299,7 @@ else:
                 st.markdown(f"**{f.title}.** {f.target}")
     else:
         st.success(
-            "Nothing was a full spread or more below the winning Crusader average. Smaller gaps "
+            f"Nothing was a full spread or more below the winning {peer} average. Smaller gaps "
             'are marked "Below average" in the table.',
             title="No big gaps in this game",
             icon=":material/check_circle:",
@@ -294,8 +307,19 @@ else:
     st.table(
         game_vs_winners(rows, role, {"key_item_min": f"{item} finished"}),
         hide_index=True,
-        alt=f"This game's {role} measures next to the winning Crusader average",
+        alt=f"This game's {role} measures next to the winning {peer} average",
     )
+
+# ---------------------------------------------------------------- wards (D43)
+show_ward_map(
+    bench,
+    t["events"].filter(pl.col("slot") == me.slot),
+    me.is_radiant,
+    int(rows["pos"][0]) if rows.height and rows["pos"][0] is not None else None,
+    peer,
+    int(raw.get("duration", 0)),
+    key="analyse_wards",
+)
 
 # ---------------------------------------------------------------- method
 with st.expander("How this page works", icon=":material/help:"):
@@ -312,6 +336,21 @@ with st.expander("How this page works", icon=":material/help:"):
         "149 test matches read from OpenDota, its accuracy was unchanged (within 0.003 log loss "
         "at every minute; details on the Model report page). OpenDota doesn't record inventories "
         "or exact level-up times, so the Aegis is not tracked and level 6 is worked out from XP."
+    )
+    st.markdown(
+        "**Comparison with winning players.** Each measure is set against players who won on "
+        "the same hero and position this patch, at the match's average rank: Guardian to "
+        "Immortal, from about 800 (Guardian) to 7,000 (Archon) games each; Herald games use "
+        "Guardian, the nearest rank with enough. Legend to Immortal games were collected for "
+        "this from OpenDota's public match list. A match counts as Immortal when at least half "
+        "of its ranked players are Immortal."
+    )
+    st.markdown(
+        "**Ward map.** Wards are counted on small squares of the map from the winning players "
+        "at the same rank, in the same position and on the same side, separately for observers "
+        "and sentries and for before 10:00, 10:00 to 20:00 and after 20:00. The busiest squares "
+        "are the fewest that together hold half of those wards. Only totals are kept, never "
+        "single matches; the map itself is a sketch of lanes, river and bases."
     )
     st.markdown(
         "**Turning points and what the model reacted to.** Up to three of the biggest one-minute "

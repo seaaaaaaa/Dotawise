@@ -73,14 +73,68 @@ def tables():
             for s in range(10)
         ]
     )
-    ev = pl.DataFrame(
+    ev = pl.DataFrame(  # same columns as the real events table
         [
-            {"match_id": 1, "slot": 4, "kind": "obs", "time_s": 120, "item_id": None},
-            {"match_id": 1, "slot": 4, "kind": "obs", "time_s": 700, "item_id": None},
-            {"match_id": 1, "slot": 4, "kind": "sen", "time_s": 30, "item_id": None},
-            {"match_id": 1, "slot": 4, "kind": "death", "time_s": 600, "item_id": None},
-            {"match_id": 1, "slot": 4, "kind": "death", "time_s": 601, "item_id": None},
-            {"match_id": 1, "slot": 4, "kind": "purchase", "time_s": 900, "item_id": 1},
+            {
+                "match_id": 1,
+                "slot": 4,
+                "kind": "obs",
+                "time_s": 120,
+                "item_id": None,
+                "is_radiant": True,
+                "x": 100.0,
+                "y": 100.0,
+            },
+            {
+                "match_id": 1,
+                "slot": 4,
+                "kind": "obs",
+                "time_s": 700,
+                "item_id": None,
+                "is_radiant": True,
+                "x": 100.0,
+                "y": 100.0,
+            },
+            {
+                "match_id": 1,
+                "slot": 4,
+                "kind": "sen",
+                "time_s": 30,
+                "item_id": None,
+                "is_radiant": True,
+                "x": 100.0,
+                "y": 100.0,
+            },
+            {
+                "match_id": 1,
+                "slot": 4,
+                "kind": "death",
+                "time_s": 600,
+                "item_id": None,
+                "is_radiant": True,
+                "x": 100.0,
+                "y": 100.0,
+            },
+            {
+                "match_id": 1,
+                "slot": 4,
+                "kind": "death",
+                "time_s": 601,
+                "item_id": None,
+                "is_radiant": True,
+                "x": 100.0,
+                "y": 100.0,
+            },
+            {
+                "match_id": 1,
+                "slot": 4,
+                "kind": "purchase",
+                "time_s": 900,
+                "item_id": 1,
+                "is_radiant": True,
+                "x": 100.0,
+                "y": 100.0,
+            },
         ]
     )
     return {"players": players, "player_minute": pm, "events": ev}
@@ -145,3 +199,35 @@ def test_lead_wording():
         "Your last-hit lead over your lane opponent at 10:00 is 7 smaller than winning "
         "Crusader offlane players on Abaddon."
     )
+
+
+def _with_matches(medal: int) -> dict:
+    t = tables()
+    t["matches"] = pl.DataFrame(
+        {"match_id": [1], "keep": [True], "is_mine": [False], "medal": [medal],
+         "start_time": [1795000000], "duration_s": [2400]}
+    )  # fmt: skip
+    return t
+
+
+def test_nearest_medal():
+    from dotawise.benchmarks import nearest_medal
+
+    avail = [2, 3, 4, 5, 6, 7, 8]
+    assert nearest_medal(7, avail) == 7
+    assert nearest_medal(1, avail) == 2  # Herald has too few games: Guardian
+    assert nearest_medal(None, avail) == 3  # no ranks shown: Crusader
+    assert nearest_medal(5, [3, 7]) == 3  # tie goes to the lower medal
+
+
+def test_fit_by_medal_uses_each_medals_own_tables(tmp_path):
+    from dotawise.benchmarks import Benchmarks, fit_by_medal, medal_counts, rank_medals
+
+    low, high = _with_matches(3), _with_matches(7)
+    assert medal_counts(low, high) == {3: 1, 7: 1}
+    assert rank_medals({3: 600, 7: 499}) == [3]
+    by = fit_by_medal(low, high, min_matches=1)
+    assert sorted(by) == [3, 7]
+    assert by[7].medal == 7 and by[7].n_matches == 1 and by[3].n_matches == 1
+    by[7].save(tmp_path)
+    assert Benchmarks.load(tmp_path).medal == 7

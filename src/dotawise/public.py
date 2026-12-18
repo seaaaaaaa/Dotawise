@@ -29,7 +29,7 @@ from typing import Any
 import polars as pl
 import requests
 
-from .config import DATA_DIR, MIN_DURATION_S
+from .config import DATA_DIR, MEDAL_NAMES, MIN_DURATION_S
 from .normalize import constants, slot_index
 from .opendota import STEAM64_OFFSET, OpenDota, is_parsed
 from .source_check import opendota_tables
@@ -38,12 +38,13 @@ from .tables import TABLE_NAMES
 PUBLIC_DIR = DATA_DIR / "public"
 SCHEMA_DIR = PUBLIC_DIR / "schema"
 BENCH_DIR = PUBLIC_DIR / "benchmarks"
+RANK_BENCH_DIR = BENCH_DIR / "by_medal"  # one folder per medal number (D42)
 
 OD_TRAIN_PATCHES = frozenset({61})  # OpenDota's patch index for 7.42 (all 230 cached matches)
 OD_ALL_DRAFT = 22
 OD_LOBBIES = {0: "normal", 7: "ranked"}
 TRAIN_GAME_VERSION = 191  # STRATZ id for 7.42: sets the XP trickle and level thresholds
-MEDALS = ["Herald", "Guardian", "Crusader", "Archon", "Legend", "Ancient", "Divine", "Immortal"]
+MEDALS = list(MEDAL_NAMES)
 PARSE_SPACING = 13.0  # seconds between parse requests (autoparse.PARSE_SPACING)
 PARSES_PER_HOUR = 60  # across all visitors
 CACHE_KEEP = 200  # newest OpenDota responses kept on the host's disk (each ~1-3 MB)
@@ -127,10 +128,23 @@ def medal_of(rank_tier: int | None) -> str | None:
     return MEDALS[rank_tier // 10 - 1]
 
 
-def average_medal(raw: dict[str, Any]) -> str | None:
-    """Medal of the players' mean rank tier (the ones that show a rank), like STRATZ's average."""
+def average_medal_number(raw: dict[str, Any]) -> int | None:
+    """Medal number (1 Herald .. 8 Immortal) of the players' mean rank tier (the ones that show a
+    rank), like STRATZ's average. Immortal (tier 80) has no stars, so a few Divine 5 players pull
+    an Immortal game's mean to 78-79: when at least half are Immortal the match is Immortal, as
+    STRATZ rates it (D42)."""
     ranks = [p["rank_tier"] for p in raw.get("players") or [] if p.get("rank_tier")]
-    return medal_of(round(sum(ranks) / len(ranks))) if ranks else None
+    if not ranks:
+        return None
+    if 2 * sum(r >= 80 for r in ranks) >= len(ranks):
+        return 8
+    m = round(sum(ranks) / len(ranks)) // 10
+    return m if 1 <= m <= len(MEDALS) else None
+
+
+def average_medal(raw: dict[str, Any]) -> str | None:
+    m = average_medal_number(raw)
+    return MEDALS[m - 1] if m else None
 
 
 def match_warnings(raw: dict[str, Any]) -> list[str]:
@@ -152,8 +166,10 @@ def match_warnings(raw: dict[str, Any]) -> list[str]:
     medal = average_medal(raw)
     if medal is not None and medal not in MEDALS[:4]:
         out.append(
-            f"The average rank here is {medal}. The model was trained on Herald to Archon games, "
-            "so it may misjudge how fast a lead turns into a win at this level."
+            f"The average rank here is {medal}. The model was trained on Herald to Archon games. "
+            "Tested on 13,000 Legend to Immortal games it was about as accurate from minute 20 "
+            "on, but in the first 10 minutes at Ancient and Divine it leans too far toward the "
+            "early leader."
         )
     return out
 
@@ -333,6 +349,7 @@ __all__ = [
     "Player",
     "SharedOpenDota",
     "average_medal",
+    "average_medal_number",
     "ensure_bundle",
     "is_parsed",
     "is_steam_custom_url",

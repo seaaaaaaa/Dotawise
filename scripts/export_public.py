@@ -6,7 +6,8 @@
 --archive also packs data/public_bundle.tar.gz and prints its sha256: upload it as a GitHub
 release asset and put the URL and checksum in deploy/bundle.json for the hosted demo (D39).
 
-Contents: the latest model, the benchmark peer statistics (aggregates over Crusader winners),
+Contents: the latest model, the benchmark peer statistics (aggregates over Crusader winners, and
+over each medal's winners from Guardian to Immortal, D42; Legend+ from data/high_rank/tables),
 the tables' empty schema, the report JSONs, and the model report's SHAP reliance table. No match,
 player or raw API data, no STRATZ token.
 """
@@ -20,12 +21,14 @@ from pathlib import Path
 
 import polars as pl
 
-from dotawise.benchmarks import Benchmarks
+from dotawise.benchmarks import Benchmarks, fit_by_medal
 from dotawise.config import DATA_DIR
 from dotawise.explain import reliance_by_minute
 from dotawise.pipeline import latest_model_dir, load_tables, model_frame
 from dotawise.public import save_schema, write_bundle_archive
 from dotawise.winprob import load
+
+HIGH_TABLES = DATA_DIR / "high_rank" / "tables"
 
 REPORTS = ("bias_check.json", "opendota_check.json", "stratz_paired.json", "tabpfn_benchmark.json")
 
@@ -48,6 +51,10 @@ def main() -> None:
     t = load_tables()
     save_schema(t, out / "public" / "schema")
     Benchmarks().fit(t).save(out / "public" / "benchmarks")
+    sets = [t] + ([load_tables(HIGH_TABLES)] if (HIGH_TABLES / "matches.parquet").exists() else [])
+    for med, b in fit_by_medal(*sets).items():
+        b.save(out / "public" / "benchmarks" / "by_medal" / str(med))
+        print(f"benchmark medal {med}: {b.n_matches:,} matches")
 
     rep = out / "reports"
     rep.mkdir()

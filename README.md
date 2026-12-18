@@ -14,6 +14,8 @@ A personal post-match coach for Dota 2. After each game it shows:
 3. **How my play compares with winning Crusader players** on the same hero and position (wards,
    deaths, lane, kill participation, key-item timing), with Bayesian shrinkage so that one or
    two games don't produce confident claims.
+   A **ward map** shows where winning players in my position put observers and sentries at each
+   stage of the game, with my own wards on top.
 4. **Suggestions for the next games** on that hero: focus (clear gaps), worth watching (likely
    gaps), keep doing (clear strengths) and notes from this game, each a target with the winners'
    average and how sure the estimate is.
@@ -173,7 +175,7 @@ uv run ruff check . && uv run ruff format --check .
 
 | Path | What |
 |---|---|
-| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `foundation` (TabPFN), `roles`, `benchmarks`, `progress`, `report`, `patch`, `public` (OpenDota demo), `app` + `views/` (Coach, Habits, Analyse a match, Model report) |
+| `src/dotawise/` | All logic: `stratz`, `ratelimit`, `crawl`, `filters`, `normalize`, `tables`, `features`, `draft`, `roshan`, `winprob`, `pipeline`, `moments`, `explain` (SHAP), `foundation` (TabPFN), `roles`, `benchmarks`, `wards` (ward map), `progress`, `report`, `patch`, `public` (OpenDota demo), `app` + `views/` (Coach, Habits, Analyse a match, Model report) |
 | `scripts/` | Thin command-line entry points |
 | `deploy/` | Hosted demo: entry point, pinned requirements, bundle URL and checksum |
 | `tests/` | pytest, including leakage tests and a real-match fixture |
@@ -209,6 +211,14 @@ uv run ruff check . && uv run ruff format --check .
   plus the other 10 games, are the next check.
 
 ### Second-seed check
+
+Legend to Immortal matches are collected separately (`scripts/high_rank.py`, D41), seeded by
+match id from OpenDota's public matches by average rank, with details from STRATZ:
+
+```bash
+uv run python scripts/high_rank.py --per-band 3000      # -> data/high_rank/
+DOTAWISE_DATA_DIR=data/high_rank DOTAWISE_MEDALS=5,6,7,8 uv run python scripts/build_tables.py
+```
 
 A second crawl (`scripts/second_seed.py`, 1,508 matches, 214 STRATZ calls) was seeded from 200
 random Crusader All Draft matches on OpenDota, spread over the patch. It skipped every player the

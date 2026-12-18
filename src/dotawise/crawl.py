@@ -282,6 +282,16 @@ class Crawler:
                 "UPDATE matches SET status=?, reason=?, fetched_at=?, raw_file=? WHERE match_id=?",
                 (status, reason, now, fname.name, mid),
             )
+            if m:  # matches seeded by id (no listing) get their pre-match facts here
+                self.con.execute(
+                    "UPDATE matches SET rank=COALESCE(rank, ?), "
+                    "game_version_id=COALESCE(game_version_id, ?), "
+                    "lobby_type=COALESCE(lobby_type, ?), game_mode=COALESCE(game_mode, ?), "
+                    "start_time=COALESCE(start_time, ?), duration=COALESCE(duration, ?) "
+                    "WHERE match_id=?",
+                    (m.get("rank"), m.get("gameVersionId"), m.get("lobbyType"),
+                     m.get("gameMode"), m.get("startDateTime"), m.get("durationSeconds"), mid),
+                )  # fmt: skip
             if m and reason is None:
                 kept += 1
                 prio = 0 if is_crusader(m.get("rank")) else 1

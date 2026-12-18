@@ -1,4 +1,6 @@
-"""Benchmarks against Crusader players who won on the same hero and position (SPEC 6.3).
+"""Benchmarks against players who won on the same hero and position (SPEC 6.3).
+
+Crusader for my own coach; any medal with enough matches for the public page (D42).
 
 Per player-game metrics are standardised against the peer group: Crusader winners on the same
 hero and position, current patch (fallback: all heroes in that position when fewer than
@@ -23,10 +25,13 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from .config import CRUSADER_MEDAL
 from .normalize import constants
 from .roles import LANE_OPPONENT, with_positions
+from .wards import ward_spots as count_ward_spots
 
 MIN_PEERS = 30
+MIN_RANK_MATCHES = 500  # a medal needs this many kept matches for its own benchmark (D42)
 KEY_ITEM_MIN_COST = 1000
 KEY_ITEM_MIN_SHARE = 0.4
 FIRST_WARD_CAP_MIN = 20.0
@@ -193,20 +198,29 @@ def moments(z: pl.DataFrame, group: list[str], min_games: int = 3) -> tuple[floa
 
 @dataclass
 class Benchmarks:
-    """Fitted on Crusader matches: peer means/sds per (hero, pos, metric) and shrinkage priors."""
+    """Fitted on one medal's matches (Crusader by default): peer means/sds per (hero, pos,
+    metric) and shrinkage priors."""
 
     peers: pl.DataFrame = field(default_factory=pl.DataFrame)  # hero_id,pos,metric,mu,sd,n
     pos_peers: pl.DataFrame = field(default_factory=pl.DataFrame)  # pos,metric,mu,sd,n
     items: pl.DataFrame = field(default_factory=pl.DataFrame)  # hero_id,pos,item_id,share
     priors: dict[tuple[str, str], dict[str, float]] = field(default_factory=dict)
     n_matches: int = 0
+    medal: int = CRUSADER_MEDAL
+    # winners' ward counts per side/pos/kind/stage/square and winning games per side/pos (D43)
+    ward_spots: pl.DataFrame = field(default_factory=pl.DataFrame)
+    ward_games: pl.DataFrame = field(default_factory=pl.DataFrame)
 
-    def fit(self, t: dict[str, pl.DataFrame]) -> Benchmarks:
-        m = t["matches"].filter(pl.col("keep") & pl.col("is_crusader") & ~pl.col("is_mine"))
+    def fit(self, t: dict[str, pl.DataFrame], medal: int = CRUSADER_MEDAL) -> Benchmarks:
+        m = t["matches"].filter(pl.col("keep") & (pl.col("medal") == medal) & ~pl.col("is_mine"))
+        self.medal = medal
         self.n_matches = m.height
         g, purchases = game_metrics(t, m["match_id"])
         winners = g.filter(pl.col("won"))
         self.items = key_items(purchases, winners)
+        ev = t["events"].filter(pl.col("match_id").is_in(m["match_id"].implode()))
+        lasted = winners.join(m.select("match_id", "duration_s"), on="match_id")
+        self.ward_spots, self.ward_games = count_ward_spots(ev, lasted)
         g = self._add_key_item(g, purchases)
         long = self._long(g)
         lw = long.filter(pl.col("won"))
@@ -299,23 +313,30 @@ class Benchmarks:
     # ------------------------------------------------------------ persistence (public demo)
 
     def save(self, d: Path) -> None:
-        """Peer statistics only: aggregates over Crusader winners, no match or player rows."""
+        """Peer statistics only: aggregates over one medal's winners, no match or player rows."""
         d.mkdir(parents=True, exist_ok=True)
         self.peers.write_parquet(d / "peers.parquet")
         self.pos_peers.write_parquet(d / "pos_peers.parquet")
         self.items.write_parquet(d / "items.parquet")
+        self.ward_spots.write_parquet(d / "ward_spots.parquet")
+        self.ward_games.write_parquet(d / "ward_games.parquet")
         pri = [{"role": r, "metric": m, **v} for (r, m), v in self.priors.items()]
-        (d / "meta.json").write_text(json.dumps({"n_matches": self.n_matches, "priors": pri}))
+        meta = {"n_matches": self.n_matches, "medal": self.medal, "priors": pri}
+        (d / "meta.json").write_text(json.dumps(meta))
 
     @classmethod
     def load(cls, d: Path) -> Benchmarks:
         meta = json.loads((d / "meta.json").read_text())
+        ws, wg = d / "ward_spots.parquet", d / "ward_games.parquet"
         return cls(
             peers=pl.read_parquet(d / "peers.parquet"),
             pos_peers=pl.read_parquet(d / "pos_peers.parquet"),
             items=pl.read_parquet(d / "items.parquet"),
             priors={(p.pop("role"), p.pop("metric")): p for p in meta["priors"]},
             n_matches=int(meta["n_matches"]),
+            medal=int(meta.get("medal", CRUSADER_MEDAL)),
+            ward_spots=pl.read_parquet(ws) if ws.exists() else pl.DataFrame(),
+            ward_games=pl.read_parquet(wg) if wg.exists() else pl.DataFrame(),
         )
 
     def gaps(self, mine: pl.DataFrame, role: str, hero_id: int | None = None) -> pl.DataFrame:
@@ -389,6 +410,42 @@ class Benchmarks:
             r = hp.sort("n", descending=True).row(0, named=True)
             return float(r["mu"]), float(r["sd"])
         return None
+
+
+def medal_counts(*tables: dict[str, pl.DataFrame]) -> dict[int, int]:
+    """Kept matches (not mine) per medal across table sets."""
+    out: dict[int, int] = {}
+    for t in tables:
+        m = t["matches"].filter(pl.col("keep") & ~pl.col("is_mine") & pl.col("medal").is_not_null())
+        for med, n in m.group_by("medal").len().iter_rows():
+            out[int(med)] = out.get(int(med), 0) + int(n)
+    return out
+
+
+def rank_medals(counts: dict[int, int], min_matches: int = MIN_RANK_MATCHES) -> list[int]:
+    """Medals with enough matches for their own benchmark."""
+    return sorted(m for m, n in counts.items() if n >= min_matches)
+
+
+def nearest_medal(medal: int | None, available: list[int]) -> int:
+    """The benchmark medal for a match: its own if available, else the closest one (ties go to
+    the lower medal); Crusader when the match shows no rank."""
+    if not available:
+        raise ValueError("no benchmark medals")
+    if medal is None:
+        return CRUSADER_MEDAL if CRUSADER_MEDAL in available else available[0]
+    return min(available, key=lambda m: (abs(m - medal), m))
+
+
+def fit_by_medal(
+    *tables: dict[str, pl.DataFrame], min_matches: int = MIN_RANK_MATCHES
+) -> dict[int, Benchmarks]:
+    """One benchmark per medal with enough matches, each from the table set holding them."""
+    out: dict[int, Benchmarks] = {}
+    for med in rank_medals(medal_counts(*tables), min_matches):
+        t = max(tables, key=lambda t: medal_counts(t).get(med, 0))
+        out[med] = Benchmarks().fit(t, medal=med)
+    return out
 
 
 def _erf(x: float) -> float:

@@ -511,3 +511,84 @@ runs from that account's side.
   list is kept in memory for 10 minutes, up to 500 accounts. Only hero names are shown. Anyone can
   look up any account whose match data is public, as on OpenDota and Dotabuff.
 - Habits across a visitor's games are still not offered (D38): each game is a full match fetch.
+
+## D41 — Collect Legend to Immortal matches (2026-12-18)
+The main crawl spreads from my games through players and stays near Crusader: 1 of 15,945 stored
+matches is above Archon. To extend win chance and benchmarks to every rank, Legend+ matches are
+collected separately (`scripts/high_rank.py`), so the main tables, the current model's test block
+and every report stay exactly as they are until a retrain uses them on purpose.
+- **Seeded by match id, details only**: OpenDota's explorer lists public matches by average rank
+  (SPEC §2's "no rank-based match list" holds for STRATZ, not OpenDota). Per group 10 slices of
+  the patch's match-id range, All Draft, normal or ranked, 15+ minutes; STRATZ details 10 per
+  call. No player listing, so nothing spreads back into low ranks.
+- **Immortal**: OpenDota's public averages stop at 75, so Divine 5 and Immortal games share the
+  75 group; STRATZ's `rank` (up to 80) sets the medal.
+- **Budget**: STRATZ calls are recorded in this collection's and the main crawl's history, so all
+  crawls together stay under 90% of every limit. OpenDota's explorer answers 429 well below the
+  API's 54/minute, so its queries are 10 s apart with longer waits after a refusal.
+- **Probe** (100 matches, 10 calls): 81 kept (22 Legend, 18 Ancient, 26 Divine, 15 Immortal);
+  13 not parsed on STRATZ, 5 leavers, 1 outside the bracket.
+- `DOTAWISE_MEDALS` sets the kept bracket (default 1–4); the collection uses 5–8 in its own data
+  folder. The detail step now fills rank, patch and mode for matches seeded without a listing.
+- **Collected**: 13,069 kept (3,072 Legend, 3,388 Ancient, 4,465 Divine, 2,144 Immortal) from
+  15,675 fetched in 1,561 STRATZ calls; rejected: 1,568 not parsed on STRATZ, 610 leavers, 338
+  outside Legend+ by STRATZ's rank, 115 missing.
+- **Current model by rank** (`scripts/rank_check.py`, `reports/rank_check.json`; Herald–Archon =
+  the model's own test block, scored the same way):
+
+  | Log loss | min 5 | min 10 | min 20 | min 30 | min 40 |
+  |---|---|---|---|---|---|
+  | Herald–Archon (2,248) | 0.647 | 0.615 | 0.524 | 0.424 | 0.372 |
+  | Legend (3,072) | 0.653 | 0.616 | 0.519 | 0.412 | 0.428 |
+  | Ancient (3,388) | 0.659 | 0.621 | 0.523 | 0.409 | 0.414 |
+  | Divine (4,465) | 0.668 | 0.631 | 0.515 | 0.420 | 0.410 |
+  | Immortal (2,144) | 0.655 | 0.614 | 0.499 | 0.411 | 0.399 |
+
+  AUC is within about 0.02 of the test block at every rank and minute except minute 40
+  (0.88–0.90 vs 0.91); calibration error stays 0.010–0.036. The one clear miss is early
+  confidence at Divine: calibration slope 0.72 [0.63, 0.80] at minute 5 and 0.81 [0.74, 0.88] at
+  minute 10 (Ancient 0.83 at minute 5), i.e. early leans are too strong there. From minute 20 the
+  slope is 1 within its interval at every rank. Likely cause: the early estimate leans on draft
+  strength, built from Herald–Archon hero win rates, which differ at higher ranks.
+- **Conclusion**: the model transfers to Legend–Immortal from minute 20 on without changes. A
+  retrain with the average medal as a pre-match input (and draft strength by rank) is worth it
+  mainly for the first 10 minutes at Divine; it must not lose accuracy on Herald–Archon.
+
+## D42 — Compare public-page games with winners at the match's rank (2026-12-18)
+D41 showed the win-chance model carries over to Legend–Immortal, but the comparison section
+measured every visitor against winning Crusader players, which is the wrong yardstick for a
+Divine support. The public page now uses winners at the match's average medal.
+- **One benchmark per medal** (`Benchmarks.fit(t, medal=…)`, `fit_by_medal`): same method as the
+  Crusader one (hero + position peers, position fallback under 30 games). Guardian 785, Crusader
+  7,016, Archon 7,136 (main tables); Legend 3,072, Ancient 3,388, Divine 4,465, Immortal 2,144
+  (D41 tables). Herald (48) is below the 500-match floor: Herald games use Guardian, and the page
+  says when it falls back.
+- **Match medal from OpenDota**: the mean rank tier floors Immortal games to Divine (tiers 80 and
+  75 mix to 78-79). Rule: at least half the ranked players Immortal → Immortal. On two Immortal
+  games from D41 (8 and 7 of 10 at tier 80) this agrees with STRATZ; the plain mean did not.
+- **My Coach page stays on Crusader** (SPEC 6.3); only the public Analyse page changes.
+- **Bundle**: per-medal peer statistics under `public/benchmarks/by_medal/<n>/` (aggregates only);
+  bundle 3.2 MB unpacked, 1.6 MB archive (shipped together with D43 as release
+  `bundle-winprob_20261217_162041-wards`).
+- The above-Archon warning now states D41's result instead of a vague caveat.
+
+## D43 — Ward map: where winners ward, next to my wards (2026-12-18)
+The ward measures (D23) count wards and time the first observer but ignore where wards go, which
+matters most for a support. Both sources store ward positions on the same grid (OpenDota's
+0..255 cells; STRATZ rounds to even numbers, checked on one match in both: within 2 cells), so
+one set of winner spots serves the Coach page (STRATZ) and the public page (OpenDota).
+- **Counts, not points**: winners' observers and sentries on 4×4-cell squares per side, position
+  (1–5) and stage (before 10:00 incl. pre-game, 10:00–20:00, after 20:00), saved with each medal's
+  benchmark (`ward_spots`, `ward_games`). Aggregates only: about 0.4 MB per medal; bundle 3.4 MB
+  unpacked, 1.8 MB archive. Averages per game count only games that lasted into the stage.
+- **Busiest spots**: counts smoothed (Gaussian, 1 square) and turned into shares; the busiest
+  spots are the fewest squares holding half of the winners' wards. A ward of mine is "in their
+  busiest spots" if its square is one of them. Before 10:00 that is ~30 of 1,296 squares
+  (early wards bunch up); later ~100–130.
+- **Same side, same position**: Radiant and Dire ward different places, so no mirroring. If a
+  position has fewer than 200 winner wards in that stage, every position on that side is used and
+  the page says so. Winning mids place ~1.4 observers before 10:00 (the rune ward) and few later.
+- **Neutral wording**: counts and "in / outside their busiest spots", never a verdict.
+- **The map is drawn by us**: lanes from where deaths cluster in our matches, the river from where
+  observers line up, bases as squares; no game art.
+- **Not a model input**: post-match only, like every benchmark.

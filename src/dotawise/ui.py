@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 import plotly.graph_objects as go
@@ -13,6 +14,20 @@ from .coaching import FOCUS_P, WATCH_P, CurveFacts, Focus, plain, why_it_moved
 from .explain import MIN_DRIVER_PTS
 from .moments import KeyMoment
 from .progress import load_reviews, review_summary, save_review
+from .wards import (
+    KINDS,
+    PHASE_START_S,
+    PHASES,
+    clock,
+    phase_words,
+    ward_map_figure,
+    ward_sentence,
+    ward_view,
+    wards_word,
+)
+
+if TYPE_CHECKING:
+    from .benchmarks import Benchmarks
 
 HABITS_PAGE = "views/habits.py"  # path relative to app.py, for st.page_link
 
@@ -202,3 +217,59 @@ def _breakdown(km: KeyMoment, key: str) -> None:
 
 def _cap(s: str) -> str:
     return s[:1].upper() + s[1:]
+
+
+def show_ward_map(
+    bench: Benchmarks,
+    events: pl.DataFrame,
+    is_radiant: bool,
+    pos: int | None,
+    peer: str,
+    end_s: int,
+    key: str,
+) -> None:
+    """Ward map (D43): winners' spots at `peer` rank on the player's side, the player's wards on
+    top. `events` are this player's events in this match."""
+    st.subheader("Ward map", icon=":material/visibility:", anchor=False)
+    if bench.ward_spots.height == 0:
+        st.info("No ward spots for this comparison yet.", icon=":material/info:")
+        return
+    with st.container(horizontal=True):
+        kind = st.segmented_control(
+            "Ward", list(KINDS), format_func=lambda k: KINDS[k], default="obs", required=True,
+            key=f"{key}_kind",
+        )  # fmt: skip
+        phase = st.segmented_control(
+            "When", [0, 1, 2], format_func=lambda i: PHASES[i], default=0, required=True,
+            key=f"{key}_phase",
+        )  # fmt: skip
+    start = PHASE_START_S[phase]
+    if start is not None and end_s <= start:
+        st.caption(f"This game ended at {clock(end_s)}, before this stage.")
+    v = ward_view(bench.ward_spots, bench.ward_games, events, is_radiant, pos, kind, phase)
+    name = wards_word(kind)
+    who = (
+        f"winning {peer} position {pos} players"
+        if not v.all_positions and pos is not None
+        else f"winning {peer} players"
+    )
+    st.markdown(ward_sentence(v, kind, phase, peer, pos))
+    st.plotly_chart(
+        ward_map_figure(v, kind, is_radiant),
+        width="stretch",
+        config={"displayModeBar": False},
+        alt=f"Map of where {who} put their {name} {phase_words(phase)}, with your "
+        f"{v.n_mine} {wards_word(kind, v.n_mine)}: {v.n_busy} in their busiest spots.",
+    )
+    pos_note = (
+        " There are too few in your position, so every position on your side is used."
+        if v.all_positions and pos is not None
+        else ""
+    )
+    st.caption(
+        f"Shading: where {who} put their {name} {phase_words(phase)} on your side, from "
+        f"{v.winner_wards:,} wards; darker means more. The dotted line circles their busiest "
+        f"squares, which together hold half of those wards. Filled marks are your {name} inside "
+        "it, open marks are outside. Hover a mark for its time. Lanes, river and bases are drawn "
+        "approximately." + pos_note
+    )

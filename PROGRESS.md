@@ -170,3 +170,32 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
 - `public.parse_account`, `recent_games`, `SharedOpenDota.recent_matches` / `account_status`,
   `OpenDota.request(store=False)`. 18 new tests (169 in total). Checked in the hosted entry point
   with the agent API and in the browser.
+
+## Legend to Immortal collection (2026-12-18)
+- `scripts/high_rank.py` (D41): Legend+ match ids from OpenDota's explorer by average rank, STRATZ
+  details, own data folder `data/high_rank/`, shared STRATZ budget, resumable.
+- Collected 13,069 Legend+ matches (2,144 Immortal) in 1,561 STRATZ calls; tables in
+  `data/high_rank/tables`.
+- `scripts/rank_check.py`: current model by rank. Close to its own test block at every rank;
+  overconfident early only at Divine (slope 0.72 at minute 5). Details in D41.
+- `DOTAWISE_MEDALS` bracket setting; detail step fills pre-match facts for seeded matches. 2 new
+  tests (171 in total).
+
+## Comparison at the match's rank (2026-12-18)
+- Public Analyse page compares with winners at the match's average medal, Guardian to Immortal
+  (D42); private Coach page unchanged (Crusader).
+- `Benchmarks.fit(medal=…)`, `fit_by_medal`, `nearest_medal`, `public.average_medal_number`
+  (Immortal when most players are), per-medal benchmarks in the bundle. 6 new tests (174 in
+  total). Checked an Immortal and an Archon match in public mode and the private Coach and Analyse
+  pages with the agent API.
+
+## Ward map (2026-12-18)
+- Coach and Analyse a match show a ward map (D43): winners' ward spots at the comparison rank, on
+  the player's side and position, per ward type and stage, with the player's wards on top
+  (filled = in the winners' busiest spots). Drawn schematically; no game art.
+- `wards.py` (spots, busiest squares, summary, map), stored with each benchmark; public bundle
+  rebuilt (1.8 MB), `deploy/bundle.json` now points at release
+  `bundle-winprob_20261217_162041-wards` (not published yet). 6 new tests (180 in total). Checked
+  in the browser (dark and light) on the private Coach page and with the agent API in public mode
+  (Immortal supports on both sides, an Archon mid).
+

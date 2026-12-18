@@ -6,9 +6,19 @@
   (`UNRANKED`) or ranked (`RANKED`) matchmaking lobby. Turbo, event modes (e.g. Dire Tide), bots and
   custom lobbies are excluded.
 - **Medal / bracket**: medal = `rank // 10` of the match's STRATZ `rank` (average rank of the
-  players): 1 Herald, 2 Guardian, 3 Crusader, 4 Archon, 5 Legend… Pre-match information.
+  players): 1 Herald, 2 Guardian, 3 Crusader, 4 Archon, 5 Legend, 6 Ancient, 7 Divine,
+  8 Immortal (rank 80). Pre-match information.
+- **Legend+ collection** (D41): a separate set of Legend–Immortal matches under
+  `data/high_rank/`, seeded by match id from OpenDota's `public_matches` (`avg_rank_tier`
+  50–59, 60–69, 70–74, 75–80; OpenDota caps public averages at 75, so Immortal games are in the
+  75 group) and kept with the same quality filters. The medal comes from STRATZ's `rank`.
 - **Win-prob training set**: Herald–Archon (medal 1–4) AND quality filters AND not my game.
-- **Benchmark peers**: Crusader (medal 3), same hero and role, won the match.
+- **Benchmark peers**: Crusader (medal 3), same hero and role, won the match. On the public
+  page (D42): winners at the match's average medal instead, Guardian to Immortal; a medal needs
+  500 kept matches (Herald has 48, so Herald games use Guardian, the nearest medal).
+- **Match medal on the public page**: medal of the mean OpenDota `rank_tier` of the players who
+  show one; Immortal when at least half of them are Immortal (tier 80), because a few Divine 5
+  players pull an Immortal game's mean to 78-79 (STRATZ rates such games Immortal).
 - **Quality filters** (post-match, applied to all sources): duration ≥ 15 min; exactly 10 players;
   no player with leaver status `DISCONNECTED_TOO_LONG`, `ABANDONED`, `AFK`, `NEVER_CONNECTED(_TOO_LONG)`
   (a reconnected `DISCONNECTED` is fine); result present; per-minute arrays present for all 10.
@@ -66,6 +76,11 @@
   20:00, sentries by 10:00, first observer ward (capped at 20 min), deaths before 10:00 and 20:00,
   kill participation ((kills + assists) / team kills), last hits at 10:00, last-hit and XP lead
   over the lane opponent at 10:00, key-item timing.
+- **Ward map** (D43): ward positions on OpenDota's 0..255 map grid (both sources), counted on
+  4×4-cell squares. Stages: before 10:00 (pre-game included), 10:00 to 20:00, after 20:00.
+  Winners' **busiest spots** = after smoothing (Gaussian, 1 square), the fewest squares holding
+  half of the winning players' wards of that type, side, position (all positions if fewer than
+  200 wards) and stage. Post-match only.
 - **Key item**: per hero and position, the big item (≥ 1,000 gold, not a recipe) bought by the
   largest share of winners, if at least 40% buy it. Timing = first purchase; games without it
   are left out of that metric.
