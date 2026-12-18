@@ -235,3 +235,8 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
 - README reworked around the live demo and 10 new screenshots (`docs/images/`); long detail moved
   to `docs/REPORT.md`, a full project report (data, evaluation protocol, model iterations,
   explanations, shrinkage, double ML, product, limitations, decision index).
+
+## Key-moment review, 14 games, and the pick-off rule (2026-12-19)
+- 4 more games reviewed: 8 of 12 useful (67%); all 4 misses were small pick-offs.
+- Rule D49 (swings without a team fight need 20 points) set before the next 6 games, with the
+  test and the keep/revert criterion written down in advance. `moments.team_fight`, 3 new tests.

@@ -1,7 +1,7 @@
 import numpy as np
 import polars as pl
 
-from dotawise.moments import describe, find_swings, key_moments, my_team_curve
+from dotawise.moments import describe, find_swings, key_moments, my_team_curve, team_fight
 
 
 def test_find_swings_largest_and_spaced():
@@ -139,3 +139,33 @@ def test_roshan_and_building_notes():
     assert not any("filler" in n or "2 towers" in n for n in notes)
     # From the Dire player's side the same Roshan is "Your team".
     assert "Your team took Roshan (Aegis)." in describe(20, ev, ps, my_slot=7, aegis=aegis)
+
+
+def test_swings_without_a_team_fight_need_20_points():
+    p = np.full(40, 0.5)
+    p[15:] += 0.12  # 12-point rise at 15: pick-offs only, too small
+    p[23:] -= 0.15  # 15-point drop at 23: a team fight, counts
+    p[30:] += 0.25  # 25-point rise at 30: no fight, but big enough
+    p[35:] -= 0.07  # 7-point drop at 35: no fight, too small
+    fights = {23}
+    assert find_swings(p, k=3, is_fight=lambda m: m in fights) == [23, 30]
+    assert find_swings(p, k=3) == [15, 23, 30]  # without fight information: the old rule
+    fights.add(15)
+    assert find_swings(p, k=3, is_fight=lambda m: m in fights) == [15, 23, 30]
+
+
+def test_team_fight_matches_the_note():
+    ev = events()
+    assert team_fight(23, ev)  # 4 deaths within 11 s
+    assert "Team fight" in describe(23, ev, players(), my_slot=0)[0]
+    assert not team_fight(6, ev)  # one death at 5:00
+    assert describe(6, ev, players(), my_slot=0)[0].startswith("Pick-offs")
+    assert not team_fight(40, ev)
+
+
+def test_key_moments_skip_small_pick_offs():
+    p = np.full(30, 0.5)
+    p[6:] = 0.35  # 15-point drop at minute 6 with one death: early and no fight
+    p[23:] = 0.20  # 15-point drop at minute 23 with the team fight
+    km = key_moments(p, events(), players(), my_slot=0, k=3)
+    assert [m.minute for m in km] == [23]

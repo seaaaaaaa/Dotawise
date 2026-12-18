@@ -744,3 +744,24 @@ Asked for: the Habits view for visitors, not only one game at a time.
   fresh result. Nothing about the visitor is stored beyond OpenDota's public match data.
 - Coaching text takes the peer rank as a parameter (`peer=`), so public goals say "winning
   Archon support players" instead of "Crusader".
+
+## D49 — Swings without a team fight need 20 points (set 2026-12-19, before the last 6 review games)
+Asked for: set a rule now from the key-moment reviews, then test it on games not yet reviewed.
+- **Evidence** (14 games reviewed, current model): team fights 23 of 25 useful, pick-offs 5 of 10.
+  On the 4 games reviewed after D27 (not used to set any rule), 8 of 12 useful (67%, 95% interval
+  39–86%): team fights 5 of 5, pick-offs 3 of 7. Median swing of the useful new moments 24.5 points,
+  of the not-useful ones 14.
+- **Rule** (`moments.NO_FIGHT_MIN_SWING`): a swing whose window holds no team fight (3+ deaths
+  within 20 s, the same test as the "Team fight" note, `moments.team_fight`) needs at least 20
+  points. A swing that falls short is skipped and the next-largest one takes its place, as in D27,
+  so a game can show fewer than 3 moments. Early swings that are team fights still need 15 (D27).
+  The threshold of 20 was chosen before looking at what it removes.
+- **Effect on the reviewed games (optimistic: the rule came from these answers)**: answered
+  moments still shown go from 28/35 useful (80%, 64–90%) to 25/28 (89%, 73–96%). It drops all 4
+  not-useful moments of the new games, but also 3 useful ones (Io at 66:00 and 76:00, Silencer
+  at 42:00), and leaves 2 games with fewer than 3 moments.
+- **Test, fixed in advance**: the next 6 games reviewed (Abaddon 13 Dec, Necrophos 13 Dec, Zeus
+  9 Dec 17:35, Witch Doctor 9 Dec, Zeus 9 Dec 15:55, Crystal Maiden 8 Dec), plus the moments the
+  rule newly shows in reviewed games. Report the hit rate of these new answers with a Wilson
+  interval, split by team fight and no team fight. The rule is kept if moments with no team fight
+  are at least as useful as before (5 of 10); otherwise revert to D27 alone.

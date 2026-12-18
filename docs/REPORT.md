@@ -340,6 +340,13 @@ this drops the 5 early misses and keeps every useful moment, so 23 of the 25 rev
 still shown are useful (92%). The rule was chosen after seeing these answers, so 92% is
 optimistic; the other 10 games are the honest test.
 
+**Pick-offs (D49).** Four more reviewed games gave 8 of 12 useful (67%, 95% interval 39–86%):
+team fights 5 of 5, pick-offs 3 of 7. Across the 14 games, team fights are 23 of 25 useful and
+pick-offs 5 of 10. Rule set on 2026-12-19, before reviewing more: a swing with no team fight
+in its window needs at least 20 points. On the reviewed games it raises the rate from 80% to 89%,
+but that number is optimistic, and the rule also drops 3 useful moments. The test, fixed in
+advance in DECISIONS D49, is the next 6 games.
+
 ### 6.2 What the model reacted to (D28)
 
 LightGBM's built-in TreeSHAP gives exact per-feature contributions to each minute's log-odds.

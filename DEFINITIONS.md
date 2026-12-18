@@ -46,13 +46,15 @@
 ## Key moments (checkpoint 2)
 - **Swing**: change in my team's win probability between consecutive minutes.
 - **Key moment**: one of the 3 largest |swings| in a game of at least 5 points (at least 15
-  points at minute 10 or earlier; DECISIONS D27), at least 3 minutes apart (a quiet game can have
-  fewer than 3), annotated with
+  points at minute 10 or earlier, D27; at least 20 points when the swing's window holds no team
+  fight, D49), at least 3 minutes apart (a quiet game can have fewer than 3), annotated with
   events in the surrounding window. Never called a "mistake": a swing can come from any player.
 - **What moved the model** (D28): the swing split into feature groups by TreeSHAP, in win-chance
   points for my team; the parts add up to the swing. It describes the model's inputs, not who
   did what.
   On the Coach page it is labelled **What the model reacted to** (D34).
+- **Team fight**: at least 3 deaths within 20 seconds in a swing's window (from 30 s before the
+  previous minute to the minute); otherwise the deaths are "pick-offs".
 - **Turning point**: the Coach page's name for a key moment (D34).
 - **Decided from**: the last minute my team's win chance crossed 50%; it stayed on one side
   afterwards ("Whole game" if it never crossed). Minute 0 (draft only) is ignored.
