@@ -162,3 +162,11 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
 - Hosting prepared (D39): `deploy/` entry point with pinned requirements, bundle on a GitHub
   release with a checked sha256, cache pruning. Tested from a clean Python 3.12 install of only
   `deploy/requirements.txt`: download, checksum, analysis and model report all work. 3 new tests.
+
+## Account lookup on the public page (2026-12-18)
+- "Your account" on Analyse a match (D40): friend id or profile link → last 20 All Pick games →
+  pick one, hero chosen automatically. Clear messages for unknown accounts, hidden match data and
+  Steam custom-URL links. Account lookups never touch the disk cache.
+- `public.parse_account`, `recent_games`, `SharedOpenDota.recent_matches` / `account_status`,
+  `OpenDota.request(store=False)`. 18 new tests (169 in total). Checked in the hosted entry point
+  with the agent API and in the browser.

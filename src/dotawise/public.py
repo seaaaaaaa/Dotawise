@@ -22,6 +22,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +30,8 @@ import polars as pl
 import requests
 
 from .config import DATA_DIR, MIN_DURATION_S
-from .normalize import constants
-from .opendota import OpenDota, is_parsed
+from .normalize import constants, slot_index
+from .opendota import STEAM64_OFFSET, OpenDota, is_parsed
 from .source_check import opendota_tables
 from .tables import TABLE_NAMES
 
@@ -49,6 +50,8 @@ CACHE_KEEP = 200  # newest OpenDota responses kept on the host's disk (each ~1-3
 BUNDLE_MARK = ".bundle_sha256"
 BUNDLE_PARTS = ("models", "public", "reports")  # what the release archive holds (D39)
 PARSES_PER_SESSION = 3
+ACCOUNT_TTL = 600.0  # seconds a visitor's recent-games list is kept in memory (never on disk)
+ACCOUNT_KEEP = 500
 
 
 def parse_match_id(text: str) -> int | None:
@@ -57,6 +60,65 @@ def parse_match_id(text: str) -> int | None:
     s = (text or "").strip()
     m = re.search(r"matches?/(\d{9,11})", s) or re.fullmatch(r"(\d{9,11})", s)
     return int(m.group(1)) if m else None
+
+
+def parse_account(text: str) -> int | None:
+    """A Dota account id (Steam friend id) from what a visitor pastes: the id, a Steam64 id, or an
+    OpenDota, STRATZ, Dotabuff or Steam profile link (D40). Steam custom-URL links
+    (steamcommunity.com/id/<name>) need Steam's API to resolve, so they give None."""
+    s = (text or "").strip()
+    m = re.search(r"players?/(\d{1,10})(?!\d)", s) or re.search(r"profiles/(\d{17})(?!\d)", s)
+    if m is None:
+        m = re.fullmatch(r"\[?U:1:(\d{1,10})\]?", s) or re.fullmatch(r"(\d{1,10}|\d{17})", s)
+    if m is None:
+        return None
+    n = int(m.group(1))
+    if n > STEAM64_OFFSET:
+        n -= STEAM64_OFFSET
+    return n if 0 < n < 2**32 else None
+
+
+def is_steam_custom_url(text: str) -> bool:
+    return re.search(r"steamcommunity\.com/id/[^/\s]+", text or "") is not None
+
+
+GAME_MODES = {1: "All Pick", 22: "All Pick", 2: "Captains Mode", 3: "Random Draft",
+              4: "Single Draft", 5: "All Random", 16: "Captains Draft", 18: "Ability Draft",
+              19: "Event", 23: "Turbo"}  # fmt: skip
+
+
+def recent_games(rows: list[dict[str, Any]]) -> pl.DataFrame:
+    """One row per game from OpenDota's /players/{id}/matches, for the visitor to pick from.
+    `fits` marks games like the training data: All Pick (All Draft), normal or ranked, 15+ min."""
+    names = constants()["hero_dname"]
+    out = []
+    for r in rows:
+        slot = slot_index(r.get("player_slot"), 0)
+        radiant = slot < 5
+        mode = int(r.get("game_mode") or 0)
+        lobby = int(r.get("lobby_type") or 0)
+        out.append(
+            {
+                "match_id": int(r["match_id"]),
+                "slot": slot,
+                "hero": names.get(int(r.get("hero_id") or 0), "Unknown hero"),
+                "result": "Win" if bool(r.get("radiant_win")) == radiant else "Loss",
+                "played": datetime.fromtimestamp(int(r.get("start_time") or 0), UTC),
+                "minutes": int(r.get("duration") or 0) // 60,
+                "mode": GAME_MODES.get(mode, "Other"),
+                "lobby": {0: "Normal", 7: "Ranked"}.get(lobby, "Other"),
+                "kda": f"{r.get('kills', 0)}/{r.get('deaths', 0)}/{r.get('assists', 0)}",
+                "parsed": r.get("version") is not None,
+                "fits": mode == OD_ALL_DRAFT
+                and lobby in OD_LOBBIES
+                and int(r.get("duration") or 0) >= MIN_DURATION_S,
+            }
+        )
+    schema = {"match_id": pl.Int64, "slot": pl.Int64, "hero": pl.String, "result": pl.String,
+              "played": pl.Datetime("us", "UTC"), "minutes": pl.Int64, "mode": pl.String,
+              "lobby": pl.String, "kda": pl.String, "parsed": pl.Boolean,
+              "fits": pl.Boolean}  # fmt: skip
+    return pl.DataFrame(out, schema=schema)
 
 
 def medal_of(rank_tier: int | None) -> str | None:
@@ -154,6 +216,7 @@ class SharedOpenDota:
         self.per_hour = per_hour
         self.parses: deque[float] = deque()
         self.requested: set[int] = set()
+        self.recent: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 
     def match(self, match_id: int, fresh: bool = False) -> dict[str, Any] | None:
         with self.lock:
@@ -162,6 +225,37 @@ class SharedOpenDota:
             if cache_dir is not None:
                 prune_cache(cache_dir)
             return out
+
+    def recent_matches(self, account_id: int) -> list[dict[str, Any]]:
+        """The account's last 20 All Pick games, the mode the model learned from ([] if it hides
+        match data or has none). Kept in memory for ACCOUNT_TTL, never written to disk."""
+        with self.lock:
+            now = time.time()
+            hit = self.recent.get(account_id)
+            if hit and now - hit[0] < ACCOUNT_TTL:
+                return hit[1]
+            path = f"/players/{account_id}/matches"
+            params = {"limit": 20, "game_mode": OD_ALL_DRAFT}
+            rows = self.od.request("GET", path, params, ttl=0, store=False) or []
+            self.recent[account_id] = (now, rows)
+            if len(self.recent) > ACCOUNT_KEEP:  # drop the oldest lookups
+                for k, _ in sorted(self.recent.items(), key=lambda kv: kv[1][0])[:-ACCOUNT_KEEP]:
+                    del self.recent[k]
+            return rows
+
+    def account_status(self, account_id: int) -> str:
+        """Why an account shows no games: 'unknown', 'private' or 'no_games'."""
+        with self.lock:
+            try:
+                p = self.od.request("GET", f"/players/{account_id}", ttl=0, store=False) or {}
+            except requests.HTTPError as e:
+                if e.response is not None and e.response.status_code == 404:
+                    return "unknown"
+                raise
+        prof = p.get("profile")
+        if not prof:
+            return "unknown"
+        return "private" if prof.get("fh_unavailable") else "no_games"
 
     def parse_budget_left(self, now: float | None = None) -> int:
         now = time.time() if now is None else now
@@ -235,17 +329,21 @@ def ensure_bundle(
 
 
 __all__ = [
+    "GAME_MODES",
     "Player",
     "SharedOpenDota",
     "average_medal",
     "ensure_bundle",
     "is_parsed",
+    "is_steam_custom_url",
     "load_schema",
     "match_tables",
     "match_warnings",
+    "parse_account",
     "parse_match_id",
     "players_of",
     "prune_cache",
+    "recent_games",
     "save_schema",
     "write_bundle_archive",
 ]

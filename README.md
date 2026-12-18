@@ -129,8 +129,8 @@ uv run python scripts/train_winprob.py        # prints the evaluation tables
 uv run streamlit run src/dotawise/app.py
 ```
 
-Public demo ("Analyse a match" and "Model report" only; any visitor's match, read from OpenDota,
-no STRATZ calls). The export writes a 2.6 MB folder with the model, benchmark peer statistics,
+Public demo ("Analyse a match" and "Model report" only; a visitor picks one of their recent All
+Pick games by account, or pastes a match id; data from OpenDota, no STRATZ calls). The export writes a 2.6 MB folder with the model, benchmark peer statistics,
 the tables' empty schema and the report JSONs, and no match, player or raw API data:
 
 ```bash

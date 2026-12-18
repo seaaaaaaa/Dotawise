@@ -68,11 +68,20 @@ class OpenDota:
         self.last = time.monotonic()
 
     def request(
-        self, method: str, path: str, params: Any = None, ttl: float = 6 * HOUR, retries: int = 5
+        self,
+        method: str,
+        path: str,
+        params: Any = None,
+        ttl: float = 6 * HOUR,
+        retries: int = 5,
+        store: bool = True,
     ) -> Any:
+        """`store=False` neither reads nor writes the disk cache (used for visitors' account
+        lookups, so no account id is left on the host's disk)."""
         cp = self._cache_path(method, path, params)
         if (
             method == "GET"
+            and store
             and ttl > 0
             and not self.refresh
             and cp.exists()
@@ -108,6 +117,8 @@ class OpenDota:
                 time.sleep(20)
             r.raise_for_status()
             body = r.json()
+            if not store:
+                return body
             cp.write_text(
                 json.dumps(
                     {

@@ -1,8 +1,9 @@
-"""Analyse a match: any visitor's game, read from OpenDota (D38).
+"""Analyse a match: any visitor's game, read from OpenDota (D38, D40).
 
 The same reading as the Coach page for one game (story, curve, turning points, this game against
-winning Crusader players), without habits across games or review buttons. Nothing about the
-visitor is stored: only OpenDota's public match data, in the client's cache.
+winning Crusader players), without habits across games or review buttons. A visitor finds the
+game from their account's recent games or pastes a match id. Nothing about the visitor is stored:
+only OpenDota's public match data, in the client's cache; account lookups stay in memory.
 """
 
 from __future__ import annotations
@@ -23,17 +24,20 @@ from dotawise.public import (
     PARSES_PER_SESSION,
     average_medal,
     is_parsed,
+    is_steam_custom_url,
     match_tables,
     match_warnings,
+    parse_account,
     parse_match_id,
     players_of,
+    recent_games,
 )
 from dotawise.ui import show_game, show_turning_points
 
 st.title("Analyse a match")
 st.caption(
-    "Paste a Dota 2 match ID or link to see how the game turned and how one player's game "
-    "compares with winning Crusader players. Match data comes from OpenDota. Works best for "
+    "Pick one of your recent games, or paste a match ID, to see how the game turned and how your "
+    "game compares with winning Crusader players. Match data comes from OpenDota. Works best for "
     "recent All Pick games on patch 7.42, Herald to Archon."
 )
 
@@ -42,21 +46,110 @@ if model is None or meta is None:
     st.warning("No trained model is available.")
     st.stop()
 
-text = st.text_input(
-    "Match ID or link",
-    key="match",
+BY_ACCOUNT, BY_MATCH = "Your account", "Match ID or link"
+by = st.segmented_control(
+    "Find a game by", [BY_ACCOUNT, BY_MATCH], default=BY_ACCOUNT, required=True, key="by",
     bind="query-params",
-    placeholder="For example 9101296315, or an OpenDota, STRATZ or Dotabuff match link",
-    icon=":material/search:",
-)
-if not text:
-    st.stop()
-mid = parse_match_id(text)
-if mid is None:
-    st.error("That doesn't look like a match ID. Match IDs are 9 to 11 digits.")
-    st.stop()
-
+)  # fmt: skip
 od = get_opendota()
+my_slot: int | None = None  # known when the game was picked from an account
+
+# ---------------------------------------------------------------- find the game
+if by == BY_ACCOUNT:
+    acct_text = st.text_input(
+        "Steam friend ID or profile link",
+        key="account",
+        bind="query-params",
+        placeholder="For example 123456789, or an OpenDota, STRATZ, Dotabuff or Steam profile link",
+        icon=":material/person_search:",
+        help="Your friend ID is on your Dota 2 profile page in the game, and in the address of "
+        "your OpenDota, STRATZ or Dotabuff profile.",
+    )
+    if not acct_text:
+        st.stop()
+    account = parse_account(acct_text)
+    if account is None:
+        if is_steam_custom_url(acct_text):
+            st.error(
+                "Steam links with a custom name can't be looked up here. Use your friend ID "
+                "(on your Dota 2 profile page) or your OpenDota, STRATZ or Dotabuff profile link."
+            )
+        else:
+            st.error("That doesn't look like a Steam friend ID or profile link.")
+        st.stop()
+    try:
+        with st.spinner("Fetching your recent All Pick games from OpenDota…"):
+            games = recent_games(od.recent_matches(account))
+    except requests.RequestException:
+        st.error("OpenDota isn't answering right now. Try again in a minute.")
+        st.stop()
+    if games.is_empty():
+        try:
+            status = od.account_status(account)
+        except requests.RequestException:
+            status = "no_games"
+        if status == "unknown":
+            st.error(f"OpenDota doesn't know account {account}. Check the ID.")
+        elif status == "private":
+            st.info(
+                "This profile doesn't share its match data. In Dota 2, open Settings → Options → "
+                'Social and turn on "Expose Public Match Data", then play a game. Or switch to '
+                '"Match ID or link" and paste a match.',
+                title="Match history is hidden",
+                icon=":material/visibility_off:",
+            )
+        else:
+            st.info(
+                "OpenDota has no All Pick games for this account. The model is built for All "
+                'Pick; to try another mode, switch to "Match ID or link" and paste a match.'
+            )
+        st.stop()
+    picked = st.dataframe(
+        games,
+        key=f"games_{account}",
+        on_select="rerun",
+        selection_mode="single-row",
+        hide_index=True,
+        column_order=["played", "hero", "result", "minutes", "lobby", "kda", "parsed"],
+        column_config={
+            "played": st.column_config.DatetimeColumn("Played (UTC)", format="D MMM, HH:mm"),
+            "hero": "Hero",
+            "result": "Result",
+            "minutes": st.column_config.NumberColumn("Minutes"),
+            "lobby": "Lobby",
+            "kda": "K/D/A",
+            "parsed": st.column_config.CheckboxColumn(
+                "Parsed", help="OpenDota has the minute-by-minute data. Others need a parse "
+                "request first."
+            ),
+        },
+        alt=f"This account's {games.height} most recent All Pick games, newest first",
+    )  # fmt: skip
+    sel = picked.selection.rows
+    if not sel:
+        st.caption(
+            "Your most recent All Pick games, the mode the model learned from. Select one to "
+            "analyse it."
+        )
+        st.stop()
+    row = games.row(sel[0], named=True)
+    mid, my_slot = int(row["match_id"]), int(row["slot"])
+else:
+    text = st.text_input(
+        "Match ID or link",
+        key="match",
+        bind="query-params",
+        placeholder="For example 9101296315, or an OpenDota, STRATZ or Dotabuff match link",
+        icon=":material/search:",
+    )
+    if not text:
+        st.stop()
+    parsed_id = parse_match_id(text)
+    if parsed_id is None:
+        st.error("That doesn't look like a match ID. Match IDs are 9 to 11 digits.")
+        st.stop()
+    mid = parsed_id
+
 fresh = st.session_state.pop("fresh", False)
 try:
     with st.spinner("Fetching the match from OpenDota…"):
@@ -116,20 +209,27 @@ if not is_parsed(raw):
 # ---------------------------------------------------------------- choose a player
 t = match_tables(raw, get_schema())
 players = players_of(t)
-by_label = {p.label: p for p in players}
-choice = st.selectbox(
-    "Whose game?",
-    list(by_label),
-    index=None,
-    key="hero",
-    bind="query-params",
-    placeholder="Choose a hero",
-    help="The page reads the game from this player's side.",
-)
-if choice is None or choice not in by_label:
-    st.caption("Choose the hero you played to see the game from your side.")
-    st.stop()
-me = by_label[choice]
+if my_slot is not None:  # picked from the account's games: we know which player is theirs
+    found = next((p for p in players if p.slot == my_slot), None)
+    if found is None:
+        st.error("Couldn't find this account's player in the match data.")
+        st.stop()
+    me = found
+else:
+    by_label = {p.label: p for p in players}
+    choice = st.selectbox(
+        "Whose game?",
+        list(by_label),
+        index=None,
+        key="hero",
+        bind="query-params",
+        placeholder="Choose a hero",
+        help="The page reads the game from this player's side.",
+    )
+    if choice is None or choice not in by_label:
+        st.caption("Choose the hero you played to see the game from your side.")
+        st.stop()
+    me = by_label[choice]
 won = bool(raw.get("radiant_win")) == me.is_radiant
 end_min = int(raw.get("duration", 0) // 60)
 
@@ -219,6 +319,8 @@ with st.expander("How this page works", icon=":material/help:"):
         "the model's estimate, not any player's decisions."
     )
     st.markdown(
-        "**Privacy.** Only hero names are shown. Nothing you enter is stored, apart from a "
-        "cache of OpenDota's public match data."
+        "**Privacy.** Only hero names are shown, never player names. An account lookup lists "
+        "only that account's own recent games, from OpenDota's public data; it is kept in memory "
+        "for ten minutes and never saved. Analysed matches are cached from OpenDota's public "
+        "match data."
     )

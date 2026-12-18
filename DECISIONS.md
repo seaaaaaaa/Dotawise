@@ -496,3 +496,18 @@ Hosting: D39.
 - **Disk**: the host keeps only the 200 newest OpenDota responses (`public.prune_cache`).
 - Publishing the model file was the owner's decision (2026-12-18). It holds no match or player
   data.
+
+## D40 — Find a game by account on the public page (2026-12-18)
+Visitors rarely know a match id; they can find their profile. The Analyse page now starts with
+"Your account": paste a friend id or profile link, pick a game from the list, and the analysis
+runs from that account's side.
+- **All Pick games only in the list**: `/players/{id}/matches?limit=20&game_mode=22`, not
+  `recentMatches`. On my own account the 20 most recent games were all Event-mode games, so the
+  plain recent list would have offered nothing the model was built for. Other modes are still
+  reachable by match id, with the usual warning.
+- **Cost**: one OpenDota call per lookup, plus one more only when the list is empty, to say why
+  (unknown account, hidden match data, or no All Pick games). Inside the shared 54/minute budget.
+- **Privacy**: lookups are neither read from nor written to the disk cache (`store=False`); the
+  list is kept in memory for 10 minutes, up to 500 accounts. Only hero names are shown. Anyone can
+  look up any account whose match data is public, as on OpenDota and Dotabuff.
+- Habits across a visitor's games are still not offered (D38): each game is a full match fetch.

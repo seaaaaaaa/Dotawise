@@ -179,3 +179,99 @@ def test_prune_cache_keeps_newest(tmp_path):
         os.utime(f, (1000 + i, 1000 + i))
     assert prune_cache(tmp_path, keep=2) == 3
     assert sorted(f.name for f in tmp_path.iterdir()) == ["m3.json", "m4.json"]
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("123456789", 123456789),
+        ("76561198083722517", 123456789),  # Steam64
+        ("https://www.opendota.com/players/123456789", 123456789),
+        ("https://stratz.com/players/123456789/matches", 123456789),
+        ("https://www.dotabuff.com/players/123456789", 123456789),
+        ("https://steamcommunity.com/profiles/76561198083722517/", 123456789),
+        ("[U:1:123456789]", 123456789),
+        ("https://www.opendota.com/matches/9101296315", None),  # a match, not an account
+        ("https://steamcommunity.com/id/somename", None),  # custom URL: needs Steam's API
+        ("hello", None),
+        ("", None),
+    ],
+)
+def test_parse_account(text, expected):
+    from dotawise.public import parse_account
+
+    assert parse_account(text) == expected
+
+
+def test_steam_custom_url_detected():
+    from dotawise.public import is_steam_custom_url
+
+    assert is_steam_custom_url("https://steamcommunity.com/id/somename/")
+    assert not is_steam_custom_url("https://steamcommunity.com/profiles/76561198083722517")
+
+
+def test_recent_games_rows():
+    from dotawise.public import recent_games
+
+    rows = [
+        # Dire slot 2, Dire won; All Draft ranked, 40 min, parsed
+        {"match_id": 9000000001, "player_slot": 130, "radiant_win": False, "hero_id": 27,
+         "start_time": 1797000000, "duration": 2400, "game_mode": 22, "lobby_type": 7,
+         "version": 21, "kills": 1, "deaths": 2, "assists": 3},
+        # Radiant slot 0, Radiant lost: a loss; Turbo, not parsed
+        {"match_id": 9000000002, "player_slot": 0, "radiant_win": False, "hero_id": 1,
+         "start_time": 1797000000, "duration": 1300, "game_mode": 23, "lobby_type": 0,
+         "version": None, "kills": 0, "deaths": 0, "assists": 0},
+    ]  # fmt: skip
+    g = recent_games(rows)
+    assert g["slot"].to_list() == [7, 0]
+    assert g["result"].to_list() == ["Win", "Loss"]
+    assert g["mode"].to_list() == ["All Pick", "Turbo"]
+    assert g["lobby"].to_list() == ["Ranked", "Normal"]
+    assert g["parsed"].to_list() == [True, False]
+    assert g["fits"].to_list() == [True, False]
+    assert g["kda"][0] == "1/2/3"
+    assert recent_games([]).height == 0
+
+
+class FakeAccountOD:
+    def __init__(self, profile=None, recent=()):
+        self.profile = profile
+        self.recent = list(recent)
+        self.calls = []
+
+    def request(self, method, path, params=None, ttl=0, store=True):
+        self.calls.append((path, params, store))
+        if path.endswith("/matches"):
+            return self.recent
+        return {"profile": self.profile} if self.profile is not None else {}
+
+
+def test_recent_matches_cached_in_memory_not_on_disk():
+    od = FakeAccountOD(recent=[{"match_id": 1}])
+    s = SharedOpenDota(od)  # type: ignore[arg-type]
+    assert s.recent_matches(5) == [{"match_id": 1}]
+    assert s.recent_matches(5) == [{"match_id": 1}]
+    # one call, All Pick only, never written to disk
+    assert od.calls == [("/players/5/matches", {"limit": 20, "game_mode": 22}, False)]
+
+
+@pytest.mark.parametrize(
+    "profile,expected",
+    [(None, "unknown"), ({"fh_unavailable": True}, "private"),
+     ({"fh_unavailable": False}, "no_games")],
+)  # fmt: skip
+def test_account_status(profile, expected):
+    assert SharedOpenDota(FakeAccountOD(profile)).account_status(1) == expected  # type: ignore[arg-type]
+
+
+def test_account_status_404_is_unknown():
+    import requests
+
+    class NotFound(FakeAccountOD):
+        def request(self, method, path, params=None, ttl=0, store=True):
+            r = requests.Response()
+            r.status_code = 404
+            raise requests.HTTPError(response=r)
+
+    assert SharedOpenDota(NotFound()).account_status(1) == "unknown"  # type: ignore[arg-type]

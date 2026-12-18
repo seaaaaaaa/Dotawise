@@ -79,9 +79,16 @@
 - **Key-moment review**: each moment marked useful / not useful on the page; hit rate = useful /
   reviewed (latest verdict per moment), stored in data/reviews/key_moments.csv.
 
-## Analyse a match (public page, D38)
+## Analyse a match (public page, D38, D40)
+- **Account input** (default): a Steam friend id (32-bit account id), a Steam64 id, `[U:1:…]`,
+  or an OpenDota, STRATZ, Dotabuff or Steam `/profiles/` link. Steam `/id/<name>` links are
+  refused (resolving them needs Steam's API key). Lists the account's 20 most recent All Pick
+  games (OpenDota `/players/{id}/matches?game_mode=22`); picking one fixes the player, so there is
+  no hero choice. The account is kept in the URL (`?account=…`), the picked game is not.
+- **No games shown**: OpenDota 404 → unknown account; profile with `fh_unavailable` → match data
+  hidden ("Expose Public Match Data" off in Dota 2); otherwise no All Pick games.
 - **Match input**: a 9–11 digit match id, or an OpenDota, STRATZ or Dotabuff match link.
-  Shareable: the match and the chosen hero are kept in the URL (`?match=…&hero=…`).
+  Shareable: the match and the chosen hero are kept in the URL (`?by=…&match=…&hero=…`).
 - **Parsed**: OpenDota has minute-by-minute data for the match (`opendota.is_parsed`). Unparsed
   matches can be sent for parsing: up to 3 per visit and 60 per hour across all visitors, 13 s
   apart.
