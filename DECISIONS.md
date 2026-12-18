@@ -592,3 +592,20 @@ one set of winner spots serves the Coach page (STRATZ) and the public page (Open
 - **The map is drawn by us**: lanes from where deaths cluster in our matches, the river from where
   observers line up, bases as squares; no game art.
 - **Not a model input**: post-match only, like every benchmark.
+
+## D44 — Hosted app: reload changed code without a restart (2026-12-18)
+After the D41–D43 push the hosted demo failed with `ImportError: cannot import name
+'get_rank_bench' from 'dotawise.appdata'`. Community Cloud pulls a new commit into the running
+server: page scripts are re-read, but modules already imported (`dotawise.appdata`) stay in
+`sys.modules`, and the bundle download was cached once per server, so the new bundle would not
+have been fetched either. Reproduced locally by switching a clone from 0721cd0 to 2527715 under
+a running server.
+- `deploy/streamlit_app.py` fingerprints `src/dotawise/**/*.py` and `deploy/bundle.json` on
+  every run. When the fingerprint changes (or is unknown while dotawise is already loaded, as on
+  a server started before this check), it removes the dotawise modules and clears Streamlit's
+  caches before importing anything.
+- The bundle download is cached per bundle checksum, so a new `bundle.json` fetches the new
+  bundle on the next visit.
+- Checked on the same reproduction: with the fix in place, the broken server recovered without a
+  restart, fetched the new bundle and showed the Immortal comparison and ward map.
+

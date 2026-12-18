@@ -199,3 +199,9 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
   in the browser (dark and light) on the private Coach page and with the agent API in public mode
   (Immortal supports on both sides, an Archon mid).
 
+## Hosted app fix (2026-12-18)
+- The hosted demo hit an ImportError after the ward-map push: the server kept the old modules
+  loaded. The entry point now drops stale modules and caches when the code or bundle changes,
+  and fetches a new bundle when `bundle.json` changes (D44). Reproduced and fixed on a local
+  clone without restarting the server.
+
