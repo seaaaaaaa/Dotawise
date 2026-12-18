@@ -7,12 +7,16 @@ empty schema, report JSONs), written by scripts/export_public.py.
 
 OpenDota is shared by every visitor, so one client is shared behind a lock: GETs stay under 54 a
 minute (opendota.MIN_INTERVAL), parse requests are spaced PARSE_SPACING apart and capped per hour.
+An account lookup queues parse requests for its unparsed games from the last AUTO_PARSE_DAYS days;
+a background thread sends them, inside the same spacing and hourly cap (D45).
 """
 
 from __future__ import annotations
 
 import hashlib
 import io
+import logging
+import os
 import re
 import shutil
 import tarfile
@@ -53,6 +57,15 @@ BUNDLE_PARTS = ("models", "public", "reports")  # what the release archive holds
 PARSES_PER_SESSION = 3
 ACCOUNT_TTL = 600.0  # seconds a visitor's recent-games list is kept in memory (never on disk)
 ACCOUNT_KEEP = 500
+# Automatic requests only for games this recent. Valve doesn't publish how long replays are kept;
+# a game of mine parsed at 18 days (D45), so the window is generous and failures are shown.
+AUTO_PARSE_DAYS = 30
+PARSE_WATCH_S = 20 * 60  # a requested parse counts as in progress for this long
+PARSE_CHECK_S = 30.0  # how often a waiting page re-reads the account's list (shared)
+AUTO_PARSE = os.environ.get("DOTAWISE_AUTO_PARSE", "1") != "0"
+READY, PARSING, NOT_PARSED, FAILED = "Ready", "Parsing", "Not parsed", "Couldn't parse"
+
+log = logging.getLogger(__name__)
 
 
 def parse_match_id(text: str) -> int | None:
@@ -88,9 +101,17 @@ GAME_MODES = {1: "All Pick", 22: "All Pick", 2: "Captains Mode", 3: "Random Draf
               19: "Event", 23: "Turbo"}  # fmt: skip
 
 
-def recent_games(rows: list[dict[str, Any]]) -> pl.DataFrame:
+def recent_games(
+    rows: list[dict[str, Any]],
+    known_parsed: set[int] | frozenset[int] = frozenset(),
+    asked: set[int] | frozenset[int] = frozenset(),
+    failed: set[int] | frozenset[int] = frozenset(),
+) -> pl.DataFrame:
     """One row per game from OpenDota's /players/{id}/matches, for the visitor to pick from.
-    `fits` marks games like the training data: All Pick (All Draft), normal or ranked, 15+ min."""
+    `fits` marks games like the training data: All Pick (All Draft), normal or ranked, 15+ min.
+    `status`: Ready (parsed; also when this server saw it parsed since the list was read),
+    Parsing (asked in the last PARSE_WATCH_S), Couldn't parse (asked earlier, still not parsed:
+    usually the replay is gone), or Not parsed."""
     names = constants()["hero_dname"]
     out = []
     for r in rows:
@@ -98,18 +119,30 @@ def recent_games(rows: list[dict[str, Any]]) -> pl.DataFrame:
         radiant = slot < 5
         mode = int(r.get("game_mode") or 0)
         lobby = int(r.get("lobby_type") or 0)
+        mid = int(r["match_id"])
+        start = int(r.get("start_time") or 0)
+        parsed = r.get("version") is not None or mid in known_parsed
+        if parsed:
+            status = READY
+        elif mid in asked:
+            status = PARSING
+        elif mid in failed:
+            status = FAILED
+        else:
+            status = NOT_PARSED
         out.append(
             {
-                "match_id": int(r["match_id"]),
+                "match_id": mid,
                 "slot": slot,
                 "hero": names.get(int(r.get("hero_id") or 0), "Unknown hero"),
                 "result": "Win" if bool(r.get("radiant_win")) == radiant else "Loss",
-                "played": datetime.fromtimestamp(int(r.get("start_time") or 0), UTC),
+                "played": datetime.fromtimestamp(start, UTC),
                 "minutes": int(r.get("duration") or 0) // 60,
                 "mode": GAME_MODES.get(mode, "Other"),
                 "lobby": {0: "Normal", 7: "Ranked"}.get(lobby, "Other"),
                 "kda": f"{r.get('kills', 0)}/{r.get('deaths', 0)}/{r.get('assists', 0)}",
-                "parsed": r.get("version") is not None,
+                "parsed": parsed,
+                "status": status,
                 "fits": mode == OD_ALL_DRAFT
                 and lobby in OD_LOBBIES
                 and int(r.get("duration") or 0) >= MIN_DURATION_S,
@@ -117,9 +150,23 @@ def recent_games(rows: list[dict[str, Any]]) -> pl.DataFrame:
         )
     schema = {"match_id": pl.Int64, "slot": pl.Int64, "hero": pl.String, "result": pl.String,
               "played": pl.Datetime("us", "UTC"), "minutes": pl.Int64, "mode": pl.String,
-              "lobby": pl.String, "kda": pl.String, "parsed": pl.Boolean,
+              "lobby": pl.String, "kda": pl.String, "parsed": pl.Boolean, "status": pl.String,
               "fits": pl.Boolean}  # fmt: skip
     return pl.DataFrame(out, schema=schema)
+
+
+def parse_candidates(games: pl.DataFrame, now: float | None = None) -> list[int]:
+    """Games worth an automatic parse request, newest first: like the training data, not parsed
+    or asked yet, and from the last AUTO_PARSE_DAYS days."""
+    now = time.time() if now is None else now
+    since = datetime.fromtimestamp(now - AUTO_PARSE_DAYS * 86400, UTC)
+    return (
+        games.filter(
+            pl.col("fits") & (pl.col("status") == NOT_PARSED) & (pl.col("played") >= since)
+        )
+        .sort("played", descending=True)["match_id"]
+        .to_list()
+    )
 
 
 def medal_of(rank_tier: int | None) -> str | None:
@@ -224,36 +271,53 @@ def match_tables(raw: dict[str, Any], like: dict[str, pl.DataFrame]) -> dict[str
 
 class SharedOpenDota:
     """One OpenDota client for all visitors: a lock around every call, spaced parse requests,
-    and an hourly cap on them."""
+    an hourly cap on them, and a background queue for automatic parse requests (D45)."""
 
-    def __init__(self, od: OpenDota | None = None, per_hour: int = PARSES_PER_HOUR) -> None:
+    def __init__(
+        self,
+        od: OpenDota | None = None,
+        per_hour: int = PARSES_PER_HOUR,
+        background: bool = True,
+    ) -> None:
         self.od = od or OpenDota()
         self.lock = threading.Lock()
         self.per_hour = per_hour
+        self.background = background  # False: tests call drain() themselves
         self.parses: deque[float] = deque()
-        self.requested: set[int] = set()
+        self.requested: dict[int, float] = {}  # match id -> when its parse was requested
+        self.queue: deque[int] = deque()
+        self.queued: set[int] = set()
+        self.parsed_ids: set[int] = set()  # seen parsed by this server
+        self.worker: threading.Thread | None = None
         self.recent: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 
     def match(self, match_id: int, fresh: bool = False) -> dict[str, Any] | None:
+        """The match; re-fetched when a cached unparsed copy is out of date (the account list
+        or an earlier fetch showed it parsed)."""
         with self.lock:
             out = self.od.match(match_id, fresh=fresh)
+            if not fresh and out and not is_parsed(out) and match_id in self.parsed_ids:
+                out = self.od.match(match_id, fresh=True)
+            if out and is_parsed(out):
+                self.parsed_ids.add(match_id)
             cache_dir = getattr(self.od, "cache_dir", None)
             if cache_dir is not None:
                 prune_cache(cache_dir)
             return out
 
-    def recent_matches(self, account_id: int) -> list[dict[str, Any]]:
+    def recent_matches(self, account_id: int, max_age: float = ACCOUNT_TTL) -> list[dict[str, Any]]:
         """The account's last 20 All Pick games, the mode the model learned from ([] if it hides
-        match data or has none). Kept in memory for ACCOUNT_TTL, never written to disk."""
+        match data or has none). Kept in memory for up to `max_age` seconds, never on disk."""
         with self.lock:
             now = time.time()
             hit = self.recent.get(account_id)
-            if hit and now - hit[0] < ACCOUNT_TTL:
+            if hit and now - hit[0] < max_age:
                 return hit[1]
             path = f"/players/{account_id}/matches"
             params = {"limit": 20, "game_mode": OD_ALL_DRAFT}
             rows = self.od.request("GET", path, params, ttl=0, store=False) or []
             self.recent[account_id] = (now, rows)
+            self.parsed_ids.update(int(r["match_id"]) for r in rows if r.get("version") is not None)
             if len(self.recent) > ACCOUNT_KEEP:  # drop the oldest lookups
                 for k, _ in sorted(self.recent.items(), key=lambda kv: kv[1][0])[:-ACCOUNT_KEEP]:
                     del self.recent[k]
@@ -273,26 +337,112 @@ class SharedOpenDota:
             return "unknown"
         return "private" if prof.get("fh_unavailable") else "no_games"
 
+    # ------------------------------------------------------------ parse requests
+
     def parse_budget_left(self, now: float | None = None) -> int:
         now = time.time() if now is None else now
         while self.parses and now - self.parses[0] > 3600:
             self.parses.popleft()
         return self.per_hour - len(self.parses)
 
+    def _post_parse(self, match_id: int) -> None:
+        """Send one parse request (caller holds the lock and has checked the budget)."""
+        self.od.request("POST", f"/request/{match_id}", ttl=0)
+        now = time.time()
+        self.parses.append(now)
+        self.requested[match_id] = now
+        for m in [m for m, t in self.requested.items() if now - t > 86400]:
+            del self.requested[m]  # a day later a parse is either done or failed
+
     def request_parse(self, match_id: int) -> str:
-        """'requested', 'already' (asked before), or 'busy' (hourly cap reached)."""
+        """'requested', 'already' (queued, or asked in the last PARSE_WATCH_S), or 'busy'
+        (hourly cap reached). A request that didn't lead to a parse can be repeated by hand."""
         with self.lock:
-            if match_id in self.requested:
+            recent = time.time() - self.requested.get(match_id, -1e18) < PARSE_WATCH_S
+            if recent or match_id in self.queued:
                 return "already"
             if self.parse_budget_left() <= 0:
                 return "busy"
             wait = (self.parses[-1] + PARSE_SPACING - time.time()) if self.parses else 0
             if wait > 0:
                 time.sleep(wait)
-            self.od.request("POST", f"/request/{match_id}", ttl=0)
-            self.parses.append(time.time())
-            self.requested.add(match_id)
+            self._post_parse(match_id)
             return "requested"
+
+    def queue_parses(self, match_ids: list[int]) -> int:
+        """Queue automatic parse requests (newest first), as many as the hourly cap leaves room
+        for; a background thread sends them. Returns how many were added."""
+        with self.lock:
+            new = [
+                m
+                for m in dict.fromkeys(match_ids)
+                if m not in self.requested and m not in self.queued and m not in self.parsed_ids
+            ]
+            new = new[: max(self.parse_budget_left() - len(self.queue), 0)]
+            self.queue.extend(new)
+            self.queued.update(new)
+            if new and self.background and self.worker is None:
+                self.worker = threading.Thread(
+                    target=self.drain, name="opendota-parse-queue", daemon=True
+                )
+                self.worker.start()
+            return len(new)
+
+    def drain(self) -> None:
+        """Send queued parse requests PARSE_SPACING apart, without holding the lock while
+        waiting. Ends when the queue is empty."""
+        while True:
+            with self.lock:
+                if not self.queue:
+                    self.worker = None
+                    return
+                wait = (self.parses[-1] + PARSE_SPACING - time.time()) if self.parses else 0
+            if wait > 0:
+                time.sleep(wait)
+                continue
+            with self.lock:
+                mid = self.queue.popleft()
+                self.queued.discard(mid)
+                if mid in self.requested or mid in self.parsed_ids:
+                    continue
+                if self.parse_budget_left() <= 0:
+                    self.queued.difference_update(self.queue)
+                    self.queue.clear()
+                    continue
+                try:
+                    self._post_parse(mid)
+                except requests.RequestException as e:
+                    log.warning("parse request for a match failed: %s", type(e).__name__)
+                    self.parses.append(time.time())  # still wait before the next one
+
+    def asked(self, match_ids: list[int], now: float | None = None) -> set[int]:
+        """Of these, the games queued or asked in the last PARSE_WATCH_S and not seen parsed."""
+        now = time.time() if now is None else now
+        with self.lock:
+            return {
+                m
+                for m in match_ids
+                if m not in self.parsed_ids
+                and (m in self.queued or now - self.requested.get(m, -1e18) < PARSE_WATCH_S)
+            }
+
+    def failed(self, match_ids: list[int], now: float | None = None) -> set[int]:
+        """Of these, the games asked more than PARSE_WATCH_S ago (within a day) and still not
+        seen parsed: usually the replay is no longer available."""
+        now = time.time() if now is None else now
+        with self.lock:
+            return {
+                m
+                for m in match_ids
+                if m in self.requested
+                and m not in self.parsed_ids
+                and m not in self.queued
+                and now - self.requested[m] >= PARSE_WATCH_S
+            }
+
+    def known_parsed(self) -> set[int]:
+        with self.lock:
+            return set(self.parsed_ids)
 
 
 def prune_cache(cache_dir: Path, keep: int = CACHE_KEEP) -> int:
@@ -356,6 +506,7 @@ __all__ = [
     "load_schema",
     "match_tables",
     "match_warnings",
+    "parse_candidates",
     "parse_account",
     "parse_match_id",
     "players_of",

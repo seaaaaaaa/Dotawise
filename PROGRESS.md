@@ -205,3 +205,10 @@ Key-moment review (2026-12-18, 10 of the 20 games SPEC asks for)
   and fetches a new bundle when `bundle.json` changes (D44). Reproduced and fixed on a local
   clone without restarting the server.
 
+## Automatic parse requests (2026-12-18)
+- Account lookups on Analyse a match ask OpenDota to parse recent unparsed games by themselves,
+  (last 30 days), and the list shows Ready / Parsing / Couldn't parse / Not parsed, updating
+  itself while parses run (D45). A first 7-day cut was wrong: one of my games parsed at 18 days. Fixed the stale parsed status (10-minute list cache, 1-hour match cache).
+- `SharedOpenDota.queue_parses`/`drain`/`asked`, `public.parse_candidates`, status in
+  `recent_games`. 7 new tests (187 in total).
+

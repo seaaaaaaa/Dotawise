@@ -287,3 +287,130 @@ def test_average_medal_number():
     assert average_medal_number({"players": [{"rank_tier": 80}]}) == 8
     assert average_medal_number({"players": [{}]}) is None
     assert average_medal({"players": []}) is None
+
+
+# ---------------------------------------------------------------- automatic parse requests (D45)
+
+NOW = 1797600000.0
+DAY = 86400
+
+
+def _game(mid, days_ago, version=None, mode=22, lobby=7, duration=2400):
+    return {"match_id": mid, "player_slot": 0, "radiant_win": True, "hero_id": 1,
+            "start_time": int(NOW - days_ago * DAY), "duration": duration, "game_mode": mode,
+            "lobby_type": lobby, "version": version}  # fmt: skip
+
+
+def test_recent_games_status():
+    from dotawise.public import recent_games
+
+    rows = [_game(1, 1, version=22), _game(2, 1), _game(3, 2), _game(4, 3), _game(5, 18)]
+    g = recent_games(rows, known_parsed={2}, asked={3}, failed={4})
+    assert g["status"].to_list() == ["Ready", "Ready", "Parsing", "Couldn't parse", "Not parsed"]
+    assert g["parsed"].to_list() == [True, True, False, False, False]
+
+
+def test_parse_candidates_recent_unparsed_games_like_the_training_data():
+    from dotawise.public import parse_candidates, recent_games
+
+    rows = [
+        _game(1, 1, version=22),  # parsed
+        _game(2, 2),  # yes
+        _game(3, 1, duration=600),  # too short to fit
+        _game(4, 1, lobby=4),  # not normal or ranked
+        _game(5, 18),  # yes: a game of mine parsed at 18 days
+        _game(6, 0.5),  # yes, newest
+        _game(7, 40),  # older than AUTO_PARSE_DAYS
+    ]
+    assert parse_candidates(recent_games(rows), now=NOW) == [6, 2, 5]
+    asked = recent_games(rows, asked={6}, failed={2})
+    assert parse_candidates(asked, now=NOW) == [5]  # never re-asked automatically
+
+
+class ParseOD:
+    """Fake OpenDota: records parse requests, serves matches from a dict."""
+
+    def __init__(self, matches=None, fail=()):
+        self.posts = []
+        self.matches = matches or {}
+        self.fail = set(fail)
+        self.fetches = []
+
+    def request(self, method, path, params=None, ttl=0, store=True):
+        mid = int(path.rsplit("/", 1)[1])
+        if mid in self.fail:
+            import requests
+
+            raise requests.ConnectionError("down")
+        self.posts.append(mid)
+
+    def match(self, mid, fresh=False):
+        self.fetches.append((mid, fresh))
+        return self.matches[mid](fresh)
+
+
+def test_parse_queue_sends_in_order_within_the_hourly_cap(monkeypatch):
+    import dotawise.public as pub
+
+    monkeypatch.setattr(pub, "PARSE_SPACING", 0.0)
+    od = ParseOD(fail={3})
+    s = SharedOpenDota(od, per_hour=4, background=False)  # type: ignore[arg-type]
+    assert s.request_parse(1) == "requested"
+    assert s.queue_parses([2, 1, 3, 2, 4, 5, 6]) == 3  # 1 asked already; room for 3 more
+    assert s.request_parse(2) == "already"  # queued counts as asked
+    assert s.asked([1, 2, 3, 4, 5]) == {1, 2, 3, 4}
+    s.drain()
+    assert od.posts == [1, 2, 4]  # 3 failed and isn't marked as asked
+    assert s.asked([1, 2, 3, 4]) == {1, 2, 4}
+    assert s.queue_parses([7]) == 0  # the failed request still used the hour's budget
+    assert s.worker is None and not s.queue
+
+
+def test_parse_counts_as_in_progress_only_for_a_while(monkeypatch):
+    import dotawise.public as pub
+
+    monkeypatch.setattr(pub, "PARSE_SPACING", 0.0)
+    s = SharedOpenDota(ParseOD(), background=False)  # type: ignore[arg-type]
+    s.request_parse(1)
+    t = s.requested[1]
+    assert s.asked([1], now=t + 60) == {1}
+    assert s.asked([1], now=t + pub.PARSE_WATCH_S + 1) == set()
+    assert s.failed([1], now=t + 60) == set()
+    assert s.failed([1], now=t + pub.PARSE_WATCH_S + 1) == {1}
+    s.requested[1] = t - pub.PARSE_WATCH_S - 1  # a request that didn't lead to a parse
+    assert s.request_parse(1) == "requested"  # can be repeated by hand
+    s.parsed_ids.add(1)
+    assert s.asked([1], now=t + 60) == set()
+    assert s.failed([1], now=t + pub.PARSE_WATCH_S + 1) == set()
+
+
+def test_queue_runs_in_the_background(monkeypatch):
+    import dotawise.public as pub
+
+    monkeypatch.setattr(pub, "PARSE_SPACING", 0.0)
+    od = ParseOD()
+    s = SharedOpenDota(od)  # type: ignore[arg-type]
+    assert s.queue_parses([1, 2]) == 2
+    worker = s.worker
+    assert worker is not None
+    worker.join(timeout=5)
+    assert od.posts == [1, 2] and s.worker is None
+
+
+def test_match_refetched_when_known_parsed_but_cached_unparsed():
+    parsed = {"match_id": 1, "version": 22, "players": [{"lh_t": [0, 1]}]}
+    od = ParseOD(matches={1: lambda fresh: parsed if fresh else {"match_id": 1}})
+    s = SharedOpenDota(od, background=False)  # type: ignore[arg-type]
+    assert s.match(1) == {"match_id": 1}  # nothing says it's parsed: the cached copy stands
+    s.parsed_ids.add(1)  # e.g. the account's list now shows it parsed
+    assert s.match(1) == parsed
+    assert od.fetches == [(1, False), (1, False), (1, True)]
+
+
+def test_recent_matches_refresh_and_note_parsed_games():
+    od = FakeAccountOD(recent=[{"match_id": 1, "version": 22}, {"match_id": 2}])
+    s = SharedOpenDota(od)  # type: ignore[arg-type]
+    s.recent_matches(5)
+    assert s.known_parsed() == {1}
+    s.recent_matches(5, max_age=0)  # a waiting page re-reads the list
+    assert len(od.calls) == 2

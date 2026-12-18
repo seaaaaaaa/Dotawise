@@ -76,6 +76,10 @@
   20:00, sentries by 10:00, first observer ward (capped at 20 min), deaths before 10:00 and 20:00,
   kill participation ((kills + assists) / team kills), last hits at 10:00, last-hit and XP lead
   over the lane opponent at 10:00, key-item timing.
+- **Parse status on the public page** (D45): Ready = OpenDota has the parsed data; Parsing =
+  a parse was asked in the last 20 minutes; Couldn't parse = asked more than 20 minutes ago
+  and still not parsed; Not parsed = anything else. Automatic requests go only to unparsed All
+  Pick normal/ranked games of 15+ minutes from the last 30 days, once each.
 - **Ward map** (D43): ward positions on OpenDota's 0..255 map grid (both sources), counted on
   4×4-cell squares. Stages: before 10:00 (pre-game included), 10:00 to 20:00, after 20:00.
   Winners' **busiest spots** = after smoothing (Gaussian, 1 square), the fewest squares holding

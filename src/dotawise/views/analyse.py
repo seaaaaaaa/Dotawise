@@ -1,4 +1,4 @@
-"""Analyse a match: any visitor's game, read from OpenDota (D38, D40, D42).
+"""Analyse a match: any visitor's game, read from OpenDota (D38, D40, D42, D45).
 
 The same reading as the Coach page for one game (story, curve, turning points, this game against
 winning players at the match's rank), without habits across games or review buttons. A visitor
@@ -22,8 +22,13 @@ from dotawise.moments import key_moments, my_team_curve
 from dotawise.patch import model_warning
 from dotawise.pipeline import score_and_explain
 from dotawise.public import (
+    AUTO_PARSE,
+    FAILED,
     MEDALS,
+    PARSE_CHECK_S,
     PARSES_PER_SESSION,
+    PARSING,
+    READY,
     average_medal,
     average_medal_number,
     is_parsed,
@@ -31,6 +36,7 @@ from dotawise.public import (
     match_tables,
     match_warnings,
     parse_account,
+    parse_candidates,
     parse_match_id,
     players_of,
     recent_games,
@@ -82,10 +88,14 @@ if by == BY_ACCOUNT:
         st.stop()
     try:
         with st.spinner("Fetching your recent All Pick games from OpenDota…"):
-            games = recent_games(od.recent_matches(account))
+            rows = od.recent_matches(account)
     except requests.RequestException:
         st.error("OpenDota isn't answering right now. Try again in a minute.")
         st.stop()
+    ids = [int(r["match_id"]) for r in rows]
+    games = recent_games(rows, od.known_parsed(), od.asked(ids), od.failed(ids))
+    if AUTO_PARSE and od.queue_parses(parse_candidates(games)):  # D45
+        games = recent_games(rows, od.known_parsed(), od.asked(ids), od.failed(ids))
     if games.is_empty():
         try:
             status = od.account_status(account)
@@ -107,13 +117,35 @@ if by == BY_ACCOUNT:
                 'Pick; to try another mode, switch to "Match ID or link" and paste a match.'
             )
         st.stop()
+    waiting = games.filter(pl.col("status") == PARSING)["match_id"].to_list()
+    if waiting:
+        acct: int = account
+
+        @st.fragment(run_every=PARSE_CHECK_S)
+        def watch_parses() -> None:
+            """Re-read the list (shared by every visitor of this account, at most every
+            PARSE_CHECK_S) and redraw the page once one of the waiting games is parsed."""
+            try:
+                fresh = od.recent_matches(acct, max_age=PARSE_CHECK_S)
+            except requests.RequestException:
+                fresh = []
+            done = {int(r["match_id"]) for r in fresh if r.get("version") is not None}
+            if done & set(waiting) or not od.asked(waiting):
+                st.rerun()
+            n = len(waiting)
+            st.caption(
+                f":material/hourglass_top: Asked OpenDota to parse {n} of these games. Parsing "
+                "usually takes a few minutes; this list updates by itself."
+            )
+
+        watch_parses()
     picked = st.dataframe(
         games,
         key=f"games_{account}",
         on_select="rerun",
         selection_mode="single-row",
         hide_index=True,
-        column_order=["played", "hero", "result", "minutes", "lobby", "kda", "parsed"],
+        column_order=["played", "hero", "result", "minutes", "lobby", "kda", "status"],
         column_config={
             "played": st.column_config.DatetimeColumn("Played (UTC)", format="D MMM, HH:mm"),
             "hero": "Hero",
@@ -121,9 +153,11 @@ if by == BY_ACCOUNT:
             "minutes": st.column_config.NumberColumn("Minutes"),
             "lobby": "Lobby",
             "kda": "K/D/A",
-            "parsed": st.column_config.CheckboxColumn(
-                "Parsed", help="OpenDota has the minute-by-minute data. Others need a parse "
-                "request first."
+            "status": st.column_config.TextColumn(
+                "OpenDota data",
+                help=f"{READY}: ready to analyse. {PARSING}: OpenDota is reading the replay, "
+                f"usually a few minutes. {FAILED}: asked, but OpenDota didn't parse it, usually "
+                "because the replay is gone. Not parsed: select it to ask for a parse.",
             ),
         },
         alt=f"This account's {games.height} most recent All Pick games, newest first",
@@ -173,20 +207,31 @@ if not raw or not raw.get("players"):
 
 # ---------------------------------------------------------------- not parsed yet
 if not is_parsed(raw):
-    st.info(
-        "OpenDota has the result but not the minute-by-minute data this page needs. It parses a "
-        "match when someone asks, which takes a few minutes. Only recent matches can be parsed, "
-        "while the replay is still available.",
-        title="This match hasn't been parsed yet",
-        icon=":material/hourglass_top:",
-    )
+    in_progress = bool(od.asked([mid]))
+    if in_progress:
+        st.info(
+            "OpenDota has been asked to parse this match and is reading the replay, which "
+            "usually takes a few minutes."
+            + (" Your games list above updates by itself when it's done." if my_slot is not None
+               else " Check again in a few minutes."),
+            title="OpenDota is parsing this match",
+            icon=":material/hourglass_top:",
+        )  # fmt: skip
+    else:
+        st.info(
+            "OpenDota has the result but not the minute-by-minute data this page needs. It parses "
+            "a match when someone asks, which takes a few minutes. Only recent matches can be "
+            "parsed, while the replay is still available.",
+            title="This match hasn't been parsed yet",
+            icon=":material/hourglass_top:",
+        )
     asked: set[int] = st.session_state.setdefault("parse_asked", set())
     with st.container(horizontal=True):
         ask = st.button(
             "Ask OpenDota to parse it",
             icon=":material/send:",
             type="primary",
-            disabled=mid in asked or len(asked) >= PARSES_PER_SESSION,
+            disabled=in_progress or mid in asked or len(asked) >= PARSES_PER_SESSION,
         )
         again = st.button("Check again", icon=":material/refresh:")
     if ask:

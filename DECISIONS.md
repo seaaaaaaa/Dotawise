@@ -609,3 +609,28 @@ a running server.
 - Checked on the same reproduction: with the fix in place, the broken server recovered without a
   restart, fetched the new bundle and showed the Immortal comparison and ward map.
 
+## D45 — Automatic parse requests and a live parse status on the account list (2026-12-18)
+Asked for: parse the recent games automatically, and fix the "Parsed" tick that didn't change
+after a parse finished. Two causes for the stale tick: the account's list was kept in memory for
+10 minutes, and an opened unparsed match was cached on disk for an hour (opendota.match).
+- **Automatic requests**: an account lookup queues parse requests for its games that look like
+  the training data (All Pick, normal or ranked, 15+ min), aren't parsed or asked yet, and
+  started in the last 30 days. Newest first. First version cut at 7 days, from an untested
+  note in autoparse.py that replays last about a week; one of my games parsed at 18 days, so
+  the cut was wrong. Valve doesn't publish how long replays are kept, so the window is generous
+  and a request that doesn't lead to a parse is shown instead of guessed in advance. A background thread sends them 13 s apart, inside the existing
+  60-per-hour cap shared by all visitors, without holding the client's lock while it waits.
+  A failed request still counts against the hour and is not retried.
+- **Status column** ("OpenDota data") instead of the tick: Ready, Parsing (asked in the last
+  20 minutes), Couldn't parse (asked earlier, still not parsed; never re-asked automatically,
+  can be asked again by hand), Not parsed.
+- **Live update**: while any game is Parsing, a fragment re-reads the list at most every 30 s
+  (one call per account, shared by its visitors) and redraws the page when one finishes, or
+  when the 20 minutes run out.
+- **No stale match**: if the list (or an earlier fetch) shows a match parsed, the client
+  re-fetches a cached unparsed copy instead of serving it for up to an hour.
+- `DOTAWISE_AUTO_PARSE=0` turns the automatic requests off (manual requests stay).
+- Checked with a stand-in OpenDota in Streamlit's test runner (Parsing → Ready, requests sent
+  newest first, failures shown as Couldn't parse) and on my own account through the agent API
+  with automatic requests off (11 Ready, 9 Not parsed), so no request was sent.
+
